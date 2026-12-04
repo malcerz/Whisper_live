@@ -1,7 +1,6 @@
 name: Build signed WhisperLive APK
 
 on:
-  workflow_dispatch:
   push:
     branches: [master]
     tags: ['v*']

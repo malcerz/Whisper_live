@@ -1,0 +1,147 @@
+name: Whisper benchmark APKs
+on:
+  push:
+    branches: [benchmark]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cpu, cpuopt, snapcpu, vulkan, opencl, hexagon, mtk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      WHISPER_CI_UNSIGNED: '1'
+      WHISPER_BENCH: ${{ matrix.backend }}
+      BENCH_DEPS: ${{ runner.temp }}/bench-deps
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Vulkan headers and host shader compiler
+        if: matrix.backend == 'vulkan'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc spirv-headers
+          git clone --depth 1 --branch v1.4.328 https://github.com/KhronosGroup/Vulkan-Headers.git "$BENCH_DEPS/vulkan"
+      - name: Build OpenCL link library (device driver used at runtime)
+        if: matrix.backend == 'opencl'
+        run: |
+          set -euxo pipefail
+          mkdir -p "$BENCH_DEPS"
+          git clone --depth 1 --branch v2024.10.24 https://github.com/KhronosGroup/OpenCL-Headers.git "$BENCH_DEPS/cl-headers"
+          git clone --depth 1 --branch v2024.10.24 https://github.com/KhronosGroup/OpenCL-ICD-Loader.git "$BENCH_DEPS/cl-loader"
+          cmake -S "$BENCH_DEPS/cl-headers" -B "$BENCH_DEPS/cl-h-build" -DCMAKE_INSTALL_PREFIX="$BENCH_DEPS/opencl"
+          cmake --install "$BENCH_DEPS/cl-h-build"
+          cmake -S "$BENCH_DEPS/cl-loader" -B "$BENCH_DEPS/cl-build" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/25.2.9519653/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DOPENCL_ICD_LOADER_HEADERS_DIR="$BENCH_DEPS/opencl/include" -DCMAKE_INSTALL_PREFIX="$BENCH_DEPS/opencl" -DCMAKE_INSTALL_LIBDIR=lib -DOPENCL_ICD_LOADER_BUILD_TESTING=OFF
+          cmake --build "$BENCH_DEPS/cl-build" -j 4
+          cmake --install "$BENCH_DEPS/cl-build"
+      - name: Get Hexagon SDK from Snapdragon toolchain
+        if: matrix.backend == 'hexagon'
+        run: |
+          set -euxo pipefail
+          docker pull ghcr.io/snapdragon-toolchain/arm64-android:v0.8
+          cid=$(docker create ghcr.io/snapdragon-toolchain/arm64-android:v0.8)
+          sudo mkdir -p /opt/hexagon
+          sudo docker cp "$cid:/opt/hexagon/." /opt/hexagon/
+          docker rm "$cid"
+          echo "HEXAGON_SDK_ROOT=/opt/hexagon/6.7.0.0" >> "$GITHUB_ENV"
+      - name: Apply benchmark overlay
+        run: |
+          set -euxo pipefail
+          project=whisper.cpp/examples/whisper.android.java
+          rm -rf "$project/app/src/main/java" "$project/app/src/main/res"
+          cp -a overlay/app/. "$project/app/"
+          cp root-patches/build.gradle root-patches/gradle.properties "$project/"
+          cp root-patches/gradle-wrapper.properties "$project/gradle/wrapper/"
+          chmod +x "$project/gradlew"
+      - name: Compile
+        working-directory: whisper.cpp/examples/whisper.android.java
+        run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
+      - name: Package Hexagon DSP skels
+        if: matrix.backend == 'hexagon'
+        working-directory: whisper.cpp/examples/whisper.android.java
+        run: |
+          mkdir -p app/src/hexagon/jniLibs/arm64-v8a
+          find app/.cxx -name 'libggml-htp-*.so' -exec cp -t app/src/hexagon/jniLibs/arm64-v8a/ {} +
+          test -f app/src/hexagon/jniLibs/arm64-v8a/libggml-htp-v73.so
+          ./gradlew --no-daemon :app:assembleRelease --stacktrace
+      - name: Collect APK
+        run: |
+          mkdir -p unsigned
+          cp whisper.cpp/examples/whisper.android.java/app/build/outputs/apk/release/app-release-unsigned.apk unsigned/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-bench-${{ matrix.backend }}
+          path: unsigned/app-release-unsigned.apk
+          retention-days: 1
+  sign:
+    needs: build
+    if: always() && !cancelled()
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cpu, cpuopt, snapcpu, vulkan, opencl, hexagon, mtk]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "build-tools;36.0.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-bench-${{ matrix.backend }}
+          path: unsigned
+      - name: Sign and verify APK certificate
+        shell: bash
+        env:
+          BENCH: ${{ matrix.backend }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Signing secret missing: $name. Copy secrets from AndroidBrama before signing."
+              exit 1
+            fi
+          done
+          umask 077
+          keyfile="$(mktemp "$RUNNER_TEMP/whisper-release.XXXXXX.p12")"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keyfile"
+          expected="$(keytool -exportcert -keystore "$keyfile" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" | sha256sum | awk '{print $1}')"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p signed
+          "$tools/zipalign" -P 16 -f 4 unsigned/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          apk=signed/WhisperBench-${BENCH}-arm64.apk
+          "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify --verbose "$apk"
+          actual="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d ':[:space:]')"
+          if [[ -z "$actual" || "$actual" != "$expected" ]]; then
+            echo "::error::APK certificate does not match the developer key"
+            exit 1
+          fi
+          printf 'APK_SIGNING_MODE=developer-keystore\nCERTIFICATE_SHA256=%s\n' "$actual" > signed/signing-info.txt
+          echo "::notice::APK signature verified against the developer keystore."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WhisperBench-${{ matrix.backend }}-signed
+          path: signed/
+          if-no-files-found: error
+          retention-days: 30
