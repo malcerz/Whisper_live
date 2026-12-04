@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Each backend runs in its own non-exported process. Only the coordinator writes the report. */
 public abstract class BenchWorkerService extends Service {
     static final int RUN=1, HELLO=2, PROGRESS=3, DONE=4, STOP=5;
-    static native void configureNative(String logPath,String mode,boolean safe,boolean cpuDecoder);
+    static native void configureNative(String logPath,String mode,boolean safe,boolean cpuDecoder,boolean vkFp32);
     static native long openModel(String path, boolean gpu, String nativeDir);
     static native String backends(long ptr);
     static native float[] mel(long ptr,float[] audio,int threads);
@@ -56,7 +56,7 @@ public abstract class BenchWorkerService extends Service {
             stage(diag,"System.loadLibrary "+lib+" begin");
             System.loadLibrary(lib);
             stage(diag,"System.loadLibrary "+lib+" OK");
-            configureNative(diag.getAbsolutePath(),mode,safe,cpuDecoder);
+            configureNative(diag.getAbsolutePath(),mode,safe,cpuDecoder,job.getBoolean("vkFp32"));
             boolean gpu=mode.equals("vulkan")||mode.equals("opencl");
             send(PROGRESS,mode.equals("opencl")?"Inicjalizacja OpenCL / kompilacja kerneli (pierwszy start może być długi)":"Ładowanie modelu",0,false);
             long init=SystemClock.elapsedRealtime();
@@ -65,7 +65,7 @@ public abstract class BenchWorkerService extends Service {
             stage(diag,"openModel OK");
             String actual=backends(ctx);
             stage(diag,"backends "+actual);
-            r.append("Backendy: ").append(actual).append("\n").append(WhisperLib.getSystemInfo()).append("\nInit GGML: ").append(SystemClock.elapsedRealtime()-init).append(" ms\n");
+            r.append("Profil: ").append(safe?(mode.equals("vulkan")?(job.getBoolean("vkFp32")?"SAFE FP32":"SAFE FP16"):"SAFE"):"STANDARD").append("\n").append("Backendy: ").append(actual).append("\n").append(WhisperLib.getSystemInfo()).append("\nInit GGML: ").append(SystemClock.elapsedRealtime()-init).append(" ms\n");
             if(cpuDecoder)r.append("TRYB VULKAN HYBRID: enkoder GPU, dekoder CPU; cross-attention może wykorzystywać oba backendy. Nie jest to pełny Vulkan.\n");
             String names=actual.toLowerCase(Locale.ROOT);
             if(gpu&&!names.matches(".*(vulkan|opencl|adreno|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");

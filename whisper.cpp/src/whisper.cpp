@@ -2938,7 +2938,8 @@ static bool whisper_decode_internal(
     }
 
     const bool trace_gpu = std::getenv("WHISPER_BENCH_TRACE_GPU") != nullptr;
-    if (trace_gpu) WHISPER_LOG_INFO("BENCH GPU: decoder begin (%d tokens)\n", n_tokens);
+    static thread_local unsigned bench_decode_calls = 0;
+    if (trace_gpu) { ++bench_decode_calls; if (bench_decode_calls <= 5 || n_tokens > 1 || bench_decode_calls % 64 == 0) WHISPER_LOG_INFO("BENCH GPU: decoder call %u (%d tokens)\n", bench_decode_calls, n_tokens); }
     // decoder
     {
         auto & sched = wstate.sched_decode.sched;

@@ -19,7 +19,7 @@ static void bench_native_log(enum ggml_log_level level, const char * text, void 
     }
 }
 extern "C" JNIEXPORT void JNICALL Java_pl_whisperlive_BenchWorkerService_configureNative(
-    JNIEnv * env, jclass, jstring logPath, jstring modeName, jboolean safe, jboolean cpuDecoder) {
+    JNIEnv * env, jclass, jstring logPath, jstring modeName, jboolean safe, jboolean cpuDecoder, jboolean vkFp32) {
     const char * path = env->GetStringUTFChars(logPath, nullptr);
     const char * mode = env->GetStringUTFChars(modeName, nullptr);
     if (path) {
@@ -38,8 +38,10 @@ extern "C" JNIEXPORT void JNICALL Java_pl_whisperlive_BenchWorkerService_configu
         if (bench_log_file) fputs("profile Vulkan HYBRID: encoder GPU; decoder weights/KV/scheduler CPU\n", bench_log_file);
     }
     if (mode && std::string(mode) == "vulkan" && safe) {
-        const char * flags[] = {"GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2", "GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "GGML_VK_DISABLE_ASYNC", "GGML_VK_SERIALIZE_SUBMISSIONS", "GGML_VK_DISABLE_FUSION", "GGML_VK_DISABLE_GRAPH_OPTIMIZE", "GGML_VK_DISABLE_F16", "GGML_VK_DISABLE_MMVQ"};
+        const char * flags[] = {"GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2", "GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "GGML_VK_DISABLE_ASYNC", "GGML_VK_SERIALIZE_SUBMISSIONS", "GGML_VK_DISABLE_FUSION", "GGML_VK_DISABLE_GRAPH_OPTIMIZE" , "GGML_VK_DISABLE_MMVQ"};
         for (auto * key : flags) { setenv(key, "1", 1); if (bench_log_file) fprintf(bench_log_file, "profile %s=1\n", key); }
+        if (vkFp32) {setenv("GGML_VK_DISABLE_F16", "1", 1);if (bench_log_file) fputs("profile GGML_VK_DISABLE_F16=1\n", bench_log_file);}
+        else if (bench_log_file) fputs("profile Vulkan SAFE FP16: FP16 allowed\n", bench_log_file);
     }
     if (mode && std::string(mode) == "opencl" && safe) {
         setenv("GGML_OPENCL_ADRENO_XMEM_GEMM", "0", 1);
