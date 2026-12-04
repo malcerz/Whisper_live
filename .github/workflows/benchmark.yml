@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [cpu, cpuopt, snapcpu, vulkan, opencl, hexagon]
+        backend: [cpu, cpuopt, snapcpu, vulkan, opencl]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -54,48 +54,18 @@ jobs:
           cmake -S "$BENCH_DEPS/cl-loader" -B "$BENCH_DEPS/cl-build" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/25.2.9519653/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DOPENCL_ICD_LOADER_HEADERS_DIR="$BENCH_DEPS/opencl/include" -DCMAKE_INSTALL_PREFIX="$BENCH_DEPS/opencl" -DCMAKE_INSTALL_LIBDIR=lib -DOPENCL_ICD_LOADER_BUILD_TESTING=OFF
           cmake --build "$BENCH_DEPS/cl-build" -j 4
           cmake --install "$BENCH_DEPS/cl-build"
-      - name: Get Hexagon SDK from Snapdragon toolchain
-        if: matrix.backend == 'hexagon'
-        run: |
-          set -euxo pipefail
-          docker pull ghcr.io/snapdragon-toolchain/arm64-android:v0.8
-          cid=$(docker create ghcr.io/snapdragon-toolchain/arm64-android:v0.8)
-          sudo mkdir -p /opt/hexagon
-          sudo docker cp "$cid:/opt/hexagon/." /opt/hexagon/
-          docker rm "$cid"
-          echo "HEXAGON_SDK_ROOT=/opt/hexagon/6.7.0.0" >> "$GITHUB_ENV"
-          echo "HEXAGON_TOOLS_ROOT=/opt/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04" >> "$GITHUB_ENV"
-          # SDK helper uses unquoted expansions in string(FIND ...) which fail for
-          # empty architecture variables when building the Android host stub.
-          # Quote them without changing nonempty values, and print the affected
-          # lines for diagnostics. Keep the patch confined to this CI runner.
-          sdk=/opt/hexagon/6.7.0.0/build/cmake/hexagon_fun.cmake
-          sed -n '80,120p' "$sdk"
-          sudo python3 -c 'import pathlib,re,sys; p=pathlib.Path(sys.argv[1]); s=p.read_text(); s,n=re.subn(r"(string\s*\(\s*FIND\s+)(\$\{[^}]+\})(\s+)", lambda m:m[1]+chr(34)+m[2]+chr(34)+m[3],s,flags=re.I); print("Quoted SDK string(FIND) first arguments:",n); p.write_text(s)' "$sdk"
-          sed -n '80,120p' "$sdk"
       - name: Apply benchmark overlay
         run: |
           set -euxo pipefail
           project=whisper.cpp/examples/whisper.android.java
           rm -rf "$project/app/src/main/java" "$project/app/src/main/res"
           cp -a overlay/app/. "$project/app/"
-          if [[ "$WHISPER_BENCH" == hexagon ]]; then
-            sed -i 's/cmake_minimum_required(VERSION 3.22.2)/cmake_minimum_required(VERSION 3.22.1)/' whisper.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
-          fi
           cp root-patches/build.gradle root-patches/gradle.properties "$project/"
           cp root-patches/gradle-wrapper.properties "$project/gradle/wrapper/"
           chmod +x "$project/gradlew"
       - name: Compile
         working-directory: whisper.cpp/examples/whisper.android.java
         run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
-      - name: Package Hexagon DSP skels
-        if: matrix.backend == 'hexagon'
-        working-directory: whisper.cpp/examples/whisper.android.java
-        run: |
-          mkdir -p app/src/hexagon/jniLibs/arm64-v8a
-          find app/.cxx -name 'libggml-htp-*.so' -exec cp -t app/src/hexagon/jniLibs/arm64-v8a/ {} +
-          test -f app/src/hexagon/jniLibs/arm64-v8a/libggml-htp-v73.so
-          ./gradlew --no-daemon :app:assembleRelease --stacktrace
       - name: Extract native backend from intermediate APK
         shell: bash
         run: |
@@ -106,9 +76,6 @@ jobs:
           test -s "native/libwhisper_${WHISPER_BENCH}.so"
           if unzip -Z1 "$apk" | grep -Fxq 'lib/arm64-v8a/libc++_shared.so'; then
             unzip -p "$apk" lib/arm64-v8a/libc++_shared.so > native/libc++_shared.so
-          fi
-          if [[ "$WHISPER_BENCH" == hexagon ]]; then
-            unzip -j "$apk" 'lib/arm64-v8a/libggml-htp-*.so' -d native
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -175,6 +142,7 @@ jobs:
           retention-days: 1
   sign:
     needs: assemble
+    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -231,7 +199,7 @@ jobs:
           retention-days: 30
   publish:
     needs: sign
-    if: success() && github.ref == 'refs/heads/benchmark'
+    if: ${{ !cancelled() && needs.sign.result == 'success' && github.ref == 'refs/heads/benchmark' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

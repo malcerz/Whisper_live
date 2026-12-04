@@ -10,8 +10,7 @@ android {
     sourceSets.main.java.srcDir("src/mtk/java")
     sourceSets.main.jniLibs.srcDir("src/unified/jniLibs")
   }
-  packagingOptions { jniLibs { useLegacyPackaging true; if (bench == "opencl" || bench == "all") excludes += ["**/libOpenCL.so"]; if (bench == "all") pickFirsts += ["**/libc++_shared.so"]; keepDebugSymbols += ["**/libggml-htp-*.so"] } }
-  if (bench == "hexagon") { sourceSets.main.jniLibs.srcDir("src/hexagon/jniLibs") }
+  packagingOptions { jniLibs { useLegacyPackaging true; if (bench == "opencl" || bench == "all") excludes += ["**/libOpenCL.so"]; if (bench == "all") pickFirsts += ["**/libc++_shared.so"] } }
   compileSdkVersion 36
 
   lint {
@@ -24,15 +23,14 @@ android {
     buildConfigField "String", "BENCH", "\""+bench+"\""
     minSdkVersion 29
     targetSdkVersion 31
-    versionCode 7
-    versionName "0.2.1-bench"
+    versionCode 8
+    versionName "0.2.2-bench"
 
     if (bench != 'all') externalNativeBuild {
       cmake {
         cppFlags ""
         arguments "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BENCH="+bench,
-          "-DBENCH_DEPS="+(System.getenv("BENCH_DEPS") ?: ""),
-          "-DHEXAGON_SDK_ROOT="+(System.getenv("HEXAGON_SDK_ROOT") ?: "")
+          "-DBENCH_DEPS="+(System.getenv("BENCH_DEPS") ?: "")
       }
     }
     ndk {

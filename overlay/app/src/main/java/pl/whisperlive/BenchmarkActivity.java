@@ -12,8 +12,8 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class BenchmarkActivity extends Activity {
-    private static final String[] MODES={"cpu","cpuopt","snapcpu","vulkan","opencl","hexagon","mtk"};
-    private static final Class<?>[] SERVICES={BenchWorkerService.Cpu.class,BenchWorkerService.Cpuopt.class,BenchWorkerService.Snapcpu.class,BenchWorkerService.Vulkan.class,BenchWorkerService.Opencl.class,BenchWorkerService.Hexagon.class,BenchWorkerService.Mtk.class};
+    private static final String[] MODES={"cpu","cpuopt","snapcpu","vulkan","opencl","mtk"};
+    private static final Class<?>[] SERVICES={BenchWorkerService.Cpu.class,BenchWorkerService.Cpuopt.class,BenchWorkerService.Snapcpu.class,BenchWorkerService.Vulkan.class,BenchWorkerService.Opencl.class,BenchWorkerService.Mtk.class};
     private static final String PREFS="benchmark_settings";
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final AtomicBoolean cancelled=new AtomicBoolean();
@@ -48,7 +48,7 @@ public final class BenchmarkActivity extends Activity {
         threads=spinner(l,"Wątki CPU",new String[]{"1","2","4","6","8"},3);
         duration=spinner(l,"Długość próbki audio [s]",new String[]{"30","60","120","180"},2);
         cooldown=spinner(l,"Przerwa między testami [s]",new String[]{"0","15","30","60"},1);
-        for(int i=0;i<MODES.length;i++){CheckBox box=new CheckBox(this);box.setText(MODES[i]+(i==6?" — tylko enkoder NPU":""));box.setChecked(true);l.addView(box);enabled[i]=box;}
+        for(int i=0;i<MODES.length;i++){CheckBox box=new CheckBox(this);box.setText(MODES[i]+(i==5?" — tylko enkoder NPU":""));box.setChecked(true);l.addView(box);enabled[i]=box;}
         start=button(l,"START — testuj wybrane backendy",this::start);
         stop=button(l,"STOP",this::stop);
         share=button(l,"Udostępnij wspólny raport",()->startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report.toString()),"Raport")));
@@ -90,7 +90,7 @@ public final class BenchmarkActivity extends Activity {
         new Thread(()->{
             try{
                 if(!work.mkdirs())throw new IOException("Brak katalogu testu");
-                copy(model,new File(work,"model.bin"));if(npu!=null&&selected[6]&&isMtk())copy(npu,new File(work,"npu.tflite"));
+                copy(model,new File(work,"model.bin"));if(npu!=null&&selected[5]&&isMtk())copy(npu,new File(work,"npu.tflite"));
                 final int[] count={0};int max=sec*16000;
                 try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(new File(work,"audio.f32"))))){
                     try{ImportedAudioDecoder.stream(this,audio,cancelled,(a,n,d)->{if(cancelled.get())throw new InterruptedException();int k=Math.min(n,max-count[0]);for(int i=0;i<k;i++)out.writeFloat(a[i]);count[0]+=k;if(count[0]==max)throw new SampleComplete();});}catch(SampleComplete done){}
@@ -102,15 +102,13 @@ public final class BenchmarkActivity extends Activity {
     }
     private static String soc(){return Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:Build.HARDWARE;}
     private boolean isMtk(){String s=(soc()+" "+Build.HARDWARE+" "+Build.MODEL+" "+Build.MANUFACTURER).toLowerCase(Locale.ROOT);return s.contains("mt6878")||s.contains("dimensity")||s.contains("mediatek")||s.contains("g86");}
-    private boolean isQualcomm(){String s=(soc()+" "+Build.HARDWARE+" "+Build.MODEL).toLowerCase(Locale.ROOT);return s.contains("sm8")||s.contains("qualcomm")||s.contains("qcom")||s.contains("snapdragon")||s.contains("edge 50 ultra");}
     private boolean cpuFeature(String flag){try(BufferedReader r=new BufferedReader(new FileReader("/proc/cpuinfo"))){String line;while((line=r.readLine())!=null)if(line.toLowerCase(Locale.ROOT).startsWith("features")&&Arrays.asList(line.trim().split("\\s+")).contains(flag))return true;}catch(IOException ignored){}return false;}
     private String skipReason(int i){
         if(!selected[i])return "wyłączony przez użytkownika";
         if(i==1&&!cpuFeature("asimddp"))return "brak potwierdzonego ARM DotProd";
         if(i==2&&(!cpuFeature("i8mm")||!cpuFeature("asimddp")))return "brak potwierdzonego I8MM/DotProd";
-        if(i==5&&!isQualcomm())return "Hexagon wymaga Qualcomm";
-        if(i==6&&(!isMtk()||npu==null))return !isMtk()?"model NPU MT6878 tylko dla MediaTek":"nie wybrano modelu MT6878";
-        File lib=new File(getApplicationInfo().nativeLibraryDir,"libwhisper_"+(i==6?"cpu":MODES[i])+".so");if(!lib.isFile())return "backend nie został skompilowany do tego APK";
+        if(i==5&&(!isMtk()||npu==null))return !isMtk()?"model NPU MT6878 tylko dla MediaTek":"nie wybrano modelu MT6878";
+        File lib=new File(getApplicationInfo().nativeLibraryDir,"libwhisper_"+(i==5?"cpu":MODES[i])+".so");if(!lib.isFile())return "backend nie został skompilowany do tego APK";
         return null;
     }
     private void next(){

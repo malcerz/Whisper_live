@@ -19,7 +19,6 @@ public abstract class BenchWorkerService extends Service {
     public static final class Snapcpu extends BenchWorkerService {String mode(){return "snapcpu";}}
     public static final class Vulkan extends BenchWorkerService {String mode(){return "vulkan";}}
     public static final class Opencl extends BenchWorkerService {String mode(){return "opencl";}}
-    public static final class Hexagon extends BenchWorkerService {String mode(){return "hexagon";}}
     public static final class Mtk extends BenchWorkerService {String mode(){return "mtk";}}
     abstract String mode();
     private final AtomicBoolean cancelled=new AtomicBoolean();
@@ -49,7 +48,7 @@ public abstract class BenchWorkerService extends Service {
             String lib="whisper_"+(mode.equals("mtk")?"cpu":mode);
             System.setProperty("whisper.bench.library",lib);
             System.loadLibrary(lib);
-            boolean gpu=mode.equals("vulkan")||mode.equals("opencl")||mode.equals("hexagon");
+            boolean gpu=mode.equals("vulkan")||mode.equals("opencl");
             send(PROGRESS,"Ładowanie modelu",0,false);
             long init=SystemClock.elapsedRealtime();
             ctx=openModel(job.getString("model"),gpu,getApplicationInfo().nativeLibraryDir);
@@ -57,7 +56,7 @@ public abstract class BenchWorkerService extends Service {
             String actual=backends(ctx);
             r.append("Backendy: ").append(actual).append("\n").append(WhisperLib.getSystemInfo()).append("\nInit GGML: ").append(SystemClock.elapsedRealtime()-init).append(" ms\n");
             String names=actual.toLowerCase(Locale.ROOT);
-            if(gpu&&!names.matches(".*(vulkan|opencl|adreno|htp|hexagon|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");
+            if(gpu&&!names.matches(".*(vulkan|opencl|adreno|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");
             if(gpu)r.append("Backend hybrydowy; część operacji może pozostać na CPU. Samo zainicjalizowanie nie dowodzi pełnego offloadu.\n");
             if(mode.equals("mtk")){
                 float[] features=mel(ctx,Arrays.copyOf(pcm,30*16000),nt);

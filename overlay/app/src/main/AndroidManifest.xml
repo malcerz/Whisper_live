@@ -8,13 +8,11 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
         </provider>
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
-        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <service android:name="pl.whisperlive.BenchWorkerService$Cpu" android:process=":bench_cpu" android:exported="false" />
         <service android:name="pl.whisperlive.BenchWorkerService$Cpuopt" android:process=":bench_cpuopt" android:exported="false" />
         <service android:name="pl.whisperlive.BenchWorkerService$Snapcpu" android:process=":bench_snapcpu" android:exported="false" />
         <service android:name="pl.whisperlive.BenchWorkerService$Vulkan" android:process=":bench_vulkan" android:exported="false" />
         <service android:name="pl.whisperlive.BenchWorkerService$Opencl" android:process=":bench_opencl" android:exported="false" />
-        <service android:name="pl.whisperlive.BenchWorkerService$Hexagon" android:process=":bench_hexagon" android:exported="false" />
         <service android:name="pl.whisperlive.BenchWorkerService$Mtk" android:process=":bench_mtk" android:exported="false" />
         <activity android:name="pl.whisperlive.BenchmarkActivity" android:exported="true" android:screenOrientation="portrait">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
