@@ -26,6 +26,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
       - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
       - name: Vulkan headers and host shader compiler
@@ -101,6 +103,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
       - run: sdkmanager "build-tools;36.0.0"
       - uses: actions/download-artifact@v4
         with:
@@ -146,3 +150,50 @@ jobs:
           path: signed/
           if-no-files-found: error
           retention-days: 30
+  publish:
+    needs: sign
+    if: always() && !cancelled() && github.ref == 'refs/heads/benchmark'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: WhisperBench-*-signed
+          path: benchmark-signed
+      - name: Publish available signed benchmark APKs as pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^[[:space:]]*versionName "\([^"]*\)-bench".*/\1/p' overlay/app/build.gradle | head -n 1)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          TAG="bench-v$VERSION"
+          shopt -s nullglob
+          apks=()
+          for apk in benchmark-signed/*/WhisperBench-*-arm64.apk; do
+            grep -q '^APK_SIGNING_MODE=developer-keystore$' "$(dirname "$apk")/signing-info.txt"
+            test -s "$apk"
+            apks+=("$apk")
+          done
+          if [[ ${#apks[@]} -eq 0 ]]; then
+            echo "::warning::No signed benchmark APKs available."
+            exit 0
+          fi
+          if gh release view "$TAG" --json isPrerelease,isDraft,tagName >/tmp/bench-release.json 2>/dev/null; then
+            jq -e --arg tag "$TAG" '.isPrerelease and (.isDraft|not) and .tagName==$tag' /tmp/bench-release.json
+            # A retry may add previously failed variants. Never overwrite an existing asset.
+            git_ref="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha')"
+            [[ "$git_ref" == "$GITHUB_SHA" ]] || { echo "::error::Existing benchmark tag belongs to another commit; bump version."; exit 1; }
+            existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            for apk in "${apks[@]}"; do
+              if ! grep -Fxq "$(basename "$apk")" <<< "$existing"; then gh release upload "$TAG" "$apk"; fi
+            done
+          else
+            gh release create "$TAG" "${apks[@]}" --target "$GITHUB_SHA" --prerelease --latest=false --title "Whisper Benchmark $VERSION" --notes "Eksperymentalne, podpisane APK. Dostępne tylko warianty, które przeszły kompilację i weryfikację podpisu. Commit: $GITHUB_SHA"
+          fi

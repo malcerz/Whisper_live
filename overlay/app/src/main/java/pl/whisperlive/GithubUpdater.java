@@ -28,7 +28,9 @@ import java.util.Locale;
 import java.util.function.BooleanSupplier;
 
 final class GithubUpdater {
-    private static final String API = "https://api.github.com/repos/malcerz/Whisper_live/releases/latest";
+    private static final String API = "https://api.github.com/repos/malcerz/Whisper_live/releases?per_page=100&page=";
+    private static final String TAG_PREFIX = "bench-v";
+    private static final String APK_NAME = "WhisperBench-" + BuildConfig.BENCH + "-arm64.apk";
     private static final String ASSETS = "https://github.com/malcerz/Whisper_live/releases/download/";
     private static final int INSTALL_PERMISSION = 2090;
     private static final long MAX_APK = 300L * 1024 * 1024;
@@ -36,6 +38,7 @@ final class GithubUpdater {
     private final Button button;
     private final BooleanSupplier busy;
     private boolean running;
+    boolean isRunning() { return running || pending != null; }
     private Release pending;
 
     GithubUpdater(Activity activity, Button button, BooleanSupplier busy) {
@@ -125,8 +128,8 @@ final class GithubUpdater {
         state(true, "Pobieranie aktualizacji…");
         new Thread(() -> {
             File dir = new File(activity.getCacheDir(), "updates");
-            File tmp = new File(dir, "download.tmp");
-            File apk = new File(dir, "WhisperLive-update.apk");
+            File tmp = new File(dir, "download.partial.apk");
+            File apk = new File(dir, APK_NAME);
             try {
                 if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Nie można utworzyć katalogu");
                 if (release.size <= 0 || release.size > MAX_APK) throw new IOException("Nieprawidłowy rozmiar APK");
@@ -203,38 +206,55 @@ final class GithubUpdater {
     }
 
     private static Release latest() throws Exception {
-        HttpURLConnection c = connect(API, "application/vnd.github+json");
-        JSONObject json;
-        try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                if (out.size() + n > 2 * 1024 * 1024) throw new IOException("Zbyt duża odpowiedź GitHub");
-                out.write(buf, 0, n);
+        Release best = null;
+        // List releases, not /latest: GitHub excludes pre-releases from /latest.
+        for (int page = 1; ; page++) {
+            HttpURLConnection c = connect(API + page, "application/vnd.github+json");
+            JSONArray releases;
+            try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (out.size() + n > 16 * 1024 * 1024) throw new IOException("Zbyt duża odpowiedź GitHub");
+                    out.write(buf, 0, n);
+                }
+                releases = new JSONArray(new String(out.toByteArray(), StandardCharsets.UTF_8));
+            } finally { c.disconnect(); }
+            for (int i = 0; i < releases.length(); i++) {
+                JSONObject release = releases.getJSONObject(i);
+                if (release.optBoolean("draft") || !release.optBoolean("prerelease")) continue;
+                String tag = release.optString("tag_name");
+                if (!tag.matches("bench-v[0-9]+\\.[0-9]+\\.[0-9]+")) continue;
+                if (best != null && compareVersions(tag, best.tag) <= 0) continue;
+                JSONArray assets = release.optJSONArray("assets");
+                if (assets == null) continue;
+                for (int j = 0; j < assets.length(); j++) {
+                    JSONObject asset = assets.getJSONObject(j);
+                    if (!APK_NAME.equals(asset.optString("name")) || !"uploaded".equals(asset.optString("state"))) continue;
+                    String url = asset.optString("browser_download_url");
+                    if (!url.equals(ASSETS + tag + "/" + APK_NAME)) continue;
+                    long size = asset.optLong("size");
+                    if (size <= 0 || size > MAX_APK) continue;
+                    best = new Release(tag, url, size, asset.isNull("digest") ? "" : asset.optString("digest", ""));
+                    break;
+                }
             }
-            json = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-        } finally { c.disconnect(); }
-        if (json.optBoolean("draft") || json.optBoolean("prerelease")) return null;
-        String tag = json.getString("tag_name");
-        if (!tag.matches("v?[0-9]+\\.[0-9]+\\.[0-9]+")) throw new IOException("Nieobsługiwany numer wersji");
-        JSONArray assets = json.getJSONArray("assets");
-        for (int i = 0; i < assets.length(); i++) {
-            JSONObject a = assets.getJSONObject(i);
-            String name = a.getString("name");
-            String url = a.getString("browser_download_url");
-            if ((name.equals("WhisperLive-arm64-release.apk") || name.equals("WhisperLive-" + tag + "-arm64-release.apk"))
-                    && url.equals(ASSETS + tag + "/" + name)) {
-                return new Release(tag, url, a.optLong("size"), a.isNull("digest") ? "" : a.optString("digest", ""));
-            }
+            if (releases.length() < 100) break;
         }
-        throw new IOException("Brak podpisanego APK arm64 w wydaniu");
+        return best;
+    }
+
+    private static String numericVersion(String version) {
+        String normalized = version.replaceFirst("^bench-v", "").replaceFirst("^v", "").replaceFirst("-bench$", "");
+        if (!normalized.matches("[0-9]+\\.[0-9]+\\.[0-9]+")) throw new IllegalArgumentException("Nieprawidłowa wersja: " + version);
+        return normalized;
     }
 
     static int compareVersions(String a, String b) {
-        String[] x = a.replaceFirst("^v", "").split("\\.");
-        String[] y = b.replaceFirst("^v", "").split("\\.");
-        for (int i = 0; i < Math.max(x.length, y.length); i++) {
-            int v = Integer.compare(i < x.length ? Integer.parseInt(x[i]) : 0, i < y.length ? Integer.parseInt(y[i]) : 0);
+        String[] x = numericVersion(a).split("\\.");
+        String[] y = numericVersion(b).split("\\.");
+        for (int i = 0; i < 3; i++) {
+            int v = Integer.compare(Integer.parseInt(x[i]), Integer.parseInt(y[i]));
             if (v != 0) return v;
         }
         return 0;
