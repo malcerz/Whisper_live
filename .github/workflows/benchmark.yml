@@ -62,12 +62,23 @@ jobs:
           docker rm "$cid"
           echo "HEXAGON_SDK_ROOT=/opt/hexagon/6.7.0.0" >> "$GITHUB_ENV"
           echo "HEXAGON_TOOLS_ROOT=/opt/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04" >> "$GITHUB_ENV"
+          # SDK helper uses unquoted expansions in string(FIND ...) which fail for
+          # empty architecture variables when building the Android host stub.
+          # Quote them without changing nonempty values, and print the affected
+          # lines for diagnostics. Keep the patch confined to this CI runner.
+          sdk=/opt/hexagon/6.7.0.0/build/cmake/hexagon_fun.cmake
+          sed -n '80,120p' "$sdk"
+          sudo python3 -c 'import pathlib,re,sys; p=pathlib.Path(sys.argv[1]); s=p.read_text(); s,n=re.subn(r"(string\s*\(\s*FIND\s+)(\$\{[^}]+\})(\s+)", r"\1\"\2\"\3",s,flags=re.I); print("Quoted SDK string(FIND) first arguments:",n); p.write_text(s)' "$sdk"
+          sed -n '80,120p' "$sdk"
       - name: Apply benchmark overlay
         run: |
           set -euxo pipefail
           project=whisper.cpp/examples/whisper.android.java
           rm -rf "$project/app/src/main/java" "$project/app/src/main/res"
           cp -a overlay/app/. "$project/app/"
+          if [[ "$WHISPER_BENCH" == hexagon ]]; then
+            sed -i 's/cmake_minimum_required(VERSION 3.22.2)/cmake_minimum_required(VERSION 3.22.1)/' whisper.cpp/ggml/src/ggml-hexagon/htp/CMakeLists.txt
+          fi
           cp root-patches/build.gradle root-patches/gradle.properties "$project/"
           cp root-patches/gradle-wrapper.properties "$project/gradle/wrapper/"
           chmod +x "$project/gradlew"

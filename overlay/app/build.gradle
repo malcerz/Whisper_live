@@ -10,7 +10,7 @@ android {
     sourceSets.main.java.srcDir("src/mtk/java")
     sourceSets.main.jniLibs.srcDir("src/unified/jniLibs")
   }
-  packagingOptions { jniLibs { useLegacyPackaging true; if (bench == "opencl") excludes += ["**/libOpenCL.so"]; keepDebugSymbols += ["**/libggml-htp-*.so"] } }
+  packagingOptions { jniLibs { useLegacyPackaging true; if (bench == "opencl" || bench == "all") excludes += ["**/libOpenCL.so"]; if (bench == "all") pickFirsts += ["**/libc++_shared.so"]; keepDebugSymbols += ["**/libggml-htp-*.so"] } }
   if (bench == "hexagon") { sourceSets.main.jniLibs.srcDir("src/hexagon/jniLibs") }
   compileSdkVersion 36
 
@@ -24,8 +24,8 @@ android {
     buildConfigField "String", "BENCH", "\""+bench+"\""
     minSdkVersion 29
     targetSdkVersion 31
-    versionCode 6
-    versionName "0.2.0-bench"
+    versionCode 7
+    versionName "0.2.1-bench"
 
     if (bench != 'all') externalNativeBuild {
       cmake {

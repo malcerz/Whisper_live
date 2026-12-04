@@ -1,4 +1,4 @@
-# Whisper Benchmark 0.2.0 — jeden APK
+# Whisper Benchmark 0.2.1 — jeden APK
 Gałąź benchmark, pakiet pl.whisperlive.bench.all, plik WhisperBench-all-arm64.apk. Produkcyjny Whisper Live pozostaje niezależny. Poprzednie APK wariantów można odinstalować po zainstalowaniu nowej aplikacji; nie aktualizują się do nowego identyfikatora pakietu. AutoUpdate nowej aplikacji wybiera wyłącznie WhisperBench-all-arm64.apk z pre-release bench-vX.Y.Z.
 ## Test
 Wybierz GGML (np. small-q8_0), plik audio, 120 s, 6 wątków i przerwę 15–60 s. Wszystkie wybrane i dostępne backendy są testowane kolejno. Wspólne PCM mono 16 kHz i model są przygotowywane raz, czasy inicjalizacji oraz inferencji osobno. Każdy backend działa w osobnym procesie, rozłączenie procesu oznacza błąd i kolejka przechodzi dalej. Timeout 15 min na backend. STOP przerywa kolejkę. Raport TXT zapisywany po każdym wyniku; można go udostępnić lub zapisać. W raporcie prędkość RT, czas, CPU procesu, temperatura, moc całego telefonu, mWh i mWh/min audio, tekst oraz backendy. Wynik mocy jest szacunkiem BatteryManager bez odejmowania idle; odłącz ładowarkę.

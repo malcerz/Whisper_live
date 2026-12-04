@@ -96,8 +96,8 @@ public final class BenchmarkActivity extends Activity {
                     try{ImportedAudioDecoder.stream(this,audio,cancelled,(a,n,d)->{if(cancelled.get())throw new InterruptedException();int k=Math.min(n,max-count[0]);for(int i=0;i<k;i++)out.writeFloat(a[i]);count[0]+=k;if(count[0]==max)throw new SampleComplete();});}catch(SampleComplete done){}
                 }
                 if(count[0]<16000||cancelled.get())throw new IOException("Brak wystarczającej próbki lub anulowano");
-                handler.post(()->{if(destroyed){deleteWork();return;}preparing=false;sampleCount=count[0];log(String.format(Locale.ROOT,"PCM wspólne: %.2f s / mono 16 kHz\n",sampleCount/16000.));if(cancelled.get())finish();else next();});
-            }catch(Throwable e){handler.post(()->{preparing=false;if(destroyed){deleteWork();return;}log("\nBŁĄD przygotowania: "+e+"\n");failed++;finish();});}
+                handler.post(()->{if(destroyed){deleteWork();return;}preparing=false;sampleCount=count[0];log(String.format(Locale.ROOT,"PCM wspólne: %.2f s / mono 16 kHz\n",sampleCount/16000.));if(cancelled.get())finishSuite();else next();});
+            }catch(Throwable e){handler.post(()->{preparing=false;if(destroyed){deleteWork();return;}log("\nBŁĄD przygotowania: "+e+"\n");failed++;finishSuite();});}
         },"prepare-suite").start();
     }
     private static String soc(){return Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:Build.HARDWARE;}
@@ -114,12 +114,12 @@ public final class BenchmarkActivity extends Activity {
         return null;
     }
     private void next(){
-        if(!running||destroyed)return;if(cancelled.get()){finish();return;}
+        if(!running||destroyed)return;if(cancelled.get()){finishSuite();return;}
         while(++index<MODES.length){
             String reason=skipReason(index);if(reason!=null){skipped++;log("\n=== "+MODES[index]+" | POMINIĘTY: "+reason+" ===\n");continue;}
             break;
         }
-        if(index>=MODES.length){finish();return;}
+        if(index>=MODES.length){finishSuite();return;}
         final int token=++generation;workerPid=0;progress="Test "+(index+1)+"/"+MODES.length+": "+MODES[index];status.setText(progress);log("\n=== "+MODES[index]+" | START ===\n");
         Messenger response=new Messenger(new Handler(Looper.getMainLooper(),msg->{
             if(token!=generation||!running)return true;
@@ -146,10 +146,10 @@ public final class BenchmarkActivity extends Activity {
     }
     private void complete(boolean ok,String text){
         detach();if(ok)passed++;else failed++;log(text+"\n=== "+MODES[index]+" | "+(ok?"OK":"BŁĄD")+" ===\n");
-        if(cancelled.get()){finish();return;}progress="Przerwa przed następnym testem: "+cooldownMs/1000+" s";status.setText(progress);nextTask=this::next;handler.postDelayed(nextTask,cooldownMs);
+        if(cancelled.get()){finishSuite();return;}progress="Przerwa przed następnym testem: "+cooldownMs/1000+" s";status.setText(progress);nextTask=this::next;handler.postDelayed(nextTask,cooldownMs);
     }
-    private void stop(){cancelled.set(true);if(preparing){status.setText("Anulowanie przygotowania…");return;}if(connection!=null){detach();log("\nTest "+MODES[index]+" przerwany przez użytkownika.\n");}finish();}
-    private void finish(){if(!running)return;detach();if(nextTask!=null)handler.removeCallbacks(nextTask);nextTask=null;running=false;preparing=false;progress=cancelled.get()?"Przerwano":"Zakończono";log("\nPODSUMOWANIE: OK="+passed+", BŁĄD="+failed+", POMINIĘTE="+skipped+(cancelled.get()?", PRZERWANO":"")+"\nMediaTek: tylko enkoder, wyniki nieporównywalne wprost z pełną transkrypcją.\n");deleteWork();refresh();}
+    private void stop(){cancelled.set(true);if(preparing){status.setText("Anulowanie przygotowania…");return;}if(connection!=null){detach();log("\nTest "+MODES[index]+" przerwany przez użytkownika.\n");}finishSuite();}
+    private void finishSuite(){if(!running)return;detach();if(nextTask!=null)handler.removeCallbacks(nextTask);nextTask=null;running=false;preparing=false;progress=cancelled.get()?"Przerwano":"Zakończono";log("\nPODSUMOWANIE: OK="+passed+", BŁĄD="+failed+", POMINIĘTE="+skipped+(cancelled.get()?", PRZERWANO":"")+"\nMediaTek: tylko enkoder, wyniki nieporównywalne wprost z pełną transkrypcją.\n");deleteWork();refresh();}
     private void deleteWork(){if(work!=null){File[] files=work.listFiles();if(files!=null)for(File f:files)f.delete();work.delete();}}
     @Override protected void onDestroy(){destroyed=true;cancelled.set(true);detach();if(nextTask!=null)handler.removeCallbacks(nextTask);if(!preparing)deleteWork();super.onDestroy();}
     private static class SampleComplete extends Exception{}
