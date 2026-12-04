@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Each backend runs in its own non-exported process. Only the coordinator writes the report. */
 public abstract class BenchWorkerService extends Service {
     static final int RUN=1, HELLO=2, PROGRESS=3, DONE=4, STOP=5;
-    static native void configureNative(String logPath,String mode,boolean safe);
+    static native void configureNative(String logPath,String mode,boolean safe,boolean cpuDecoder);
     static native long openModel(String path, boolean gpu, String nativeDir);
     static native String backends(long ptr);
     static native float[] mel(long ptr,float[] audio,int threads);
@@ -42,7 +42,7 @@ public abstract class BenchWorkerService extends Service {
     }
     private void run(Bundle job){
         String mode=mode();StringBuilder r=new StringBuilder();long ctx=0;PowerMeter meter=null;boolean success=false;
-        File diag=new File(job.getString("diag")); boolean safe=job.getBoolean("gpuSafe");
+        File diag=new File(job.getString("diag")); boolean safe=job.getBoolean("gpuSafe"); boolean cpuDecoder=mode.equals("vulkan")&&job.getBoolean("vkCpuDecoder");
         try {
             stage(diag,"worker "+mode+" pid="+android.os.Process.myPid()+" profile="+(safe?"SAFE":"DEFAULT"));
             int nt=job.getInt("threads"),count=job.getInt("samples");
@@ -56,9 +56,9 @@ public abstract class BenchWorkerService extends Service {
             stage(diag,"System.loadLibrary "+lib+" begin");
             System.loadLibrary(lib);
             stage(diag,"System.loadLibrary "+lib+" OK");
-            configureNative(diag.getAbsolutePath(),mode,safe);
+            configureNative(diag.getAbsolutePath(),mode,safe,cpuDecoder);
             boolean gpu=mode.equals("vulkan")||mode.equals("opencl");
-            send(PROGRESS,"Ładowanie modelu",0,false);
+            send(PROGRESS,mode.equals("opencl")?"Inicjalizacja OpenCL / kompilacja kerneli (pierwszy start może być długi)":"Ładowanie modelu",0,false);
             long init=SystemClock.elapsedRealtime();
             ctx=openModel(job.getString("model"),gpu,getApplicationInfo().nativeLibraryDir);
             if(ctx==0)throw new IOException("Nie można załadować modelu/backendu");
@@ -66,6 +66,7 @@ public abstract class BenchWorkerService extends Service {
             String actual=backends(ctx);
             stage(diag,"backends "+actual);
             r.append("Backendy: ").append(actual).append("\n").append(WhisperLib.getSystemInfo()).append("\nInit GGML: ").append(SystemClock.elapsedRealtime()-init).append(" ms\n");
+            if(cpuDecoder)r.append("TRYB VULKAN HYBRID: enkoder GPU, dekoder CPU; cross-attention może wykorzystywać oba backendy. Nie jest to pełny Vulkan.\n");
             String names=actual.toLowerCase(Locale.ROOT);
             if(gpu&&!names.matches(".*(vulkan|opencl|adreno|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");
             if(gpu)r.append("Backend hybrydowy; część operacji może pozostać na CPU. Samo zainicjalizowanie nie dowodzi pełnego offloadu.\n");

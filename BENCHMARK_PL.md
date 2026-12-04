@@ -1,4 +1,4 @@
-# Whisper Benchmark 0.2.4 — jeden APK
+# Whisper Benchmark 0.2.5 — jeden APK
 Gałąź benchmark, pakiet pl.whisperlive.bench.all, plik WhisperBench-all-arm64.apk. Produkcyjny Whisper Live pozostaje niezależny. Poprzednie APK wariantów można odinstalować po zainstalowaniu nowej aplikacji; nie aktualizują się do nowego identyfikatora pakietu. AutoUpdate nowej aplikacji wybiera wyłącznie WhisperBench-all-arm64.apk z pre-release bench-vX.Y.Z.
 ## Test
 Wybierz GGML (np. small-q8_0), plik audio, 120 s, 6 wątków i przerwę 15–60 s. Wszystkie wybrane i dostępne backendy są testowane kolejno. Wspólne PCM mono 16 kHz i model są przygotowywane raz, czasy inicjalizacji oraz inferencji osobno. Każdy backend działa w osobnym procesie, rozłączenie procesu oznacza błąd i kolejka przechodzi dalej. Timeout 15 min na backend. STOP przerywa kolejkę. Raport TXT zapisywany po każdym wyniku; można go udostępnić lub zapisać. W raporcie prędkość RT, czas, CPU procesu, temperatura, moc całego telefonu, mWh i mWh/min audio, tekst oraz backendy. Wynik mocy jest szacunkiem BatteryManager bez odejmowania idle; odłącz ładowarkę.
@@ -12,3 +12,6 @@ Na Adreno domyślny profil zgodności ogranicza opcjonalne optymalizacje Vulkan 
 
 ## GPU 0.2.4
 OpenCL: inicjalizacja kontekstu przed odczytem parametrów bufora (Whisper alokuje wagi przed init_backend). Vulkan SAFE: dodatkowo wyłączone FP16 compute i MMVQ, przywrócona domyślna obsługa pamięci UMA. Raport zawiera etapy mel/conv/encoder/cross/decoder oraz tombstone Androida, jeśli dostępny. Profil standardowy pozostaje bez zmian. Wymaga retestu na Edge 50 Ultra.
+
+## GPU 0.2.5
+Vulkan hybrydowy (domyślny na Edge/Adreno): enkoder na GPU, wagi dekodera/cross, KV self/cross i scheduler dekodera na CPU; scheduler cross nadal obsługuje transfer GPU/CPU. Nie jest to wynik pełnego Vulkan. Można odznaczyć profil hybrydowy do testu pełnego Vulkan. OpenCL: status z logu natywnego podczas inicjalizacji oraz zachowanie diagnostyki przy STOP. Pierwsza kompilacja kerneli może być długa; przerwanie nie dowodzi crashu. Brak zmian w produkcyjnym master.

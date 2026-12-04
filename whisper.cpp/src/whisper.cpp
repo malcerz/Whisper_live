@@ -1719,9 +1719,11 @@ static bool whisper_model_load(struct whisper_model_loader * loader, whisper_con
     // Create a list of available bufts, in priority order
     buft_list_t buft_list = make_buft_list(wctx.params);
 
+    const bool bench_cpu_decoder = wctx.params.use_gpu && std::getenv("WHISPER_BENCH_CPU_DECODER") != nullptr;
+    if (bench_cpu_decoder) WHISPER_LOG_INFO("BENCH GPU: hybrid encoder GPU, decoder and cross weights CPU\n");
     auto create_tensor = [&](asr_tensor type, asr_system system, ggml_tensor * meta, int layer = 0) -> ggml_tensor * {
         ggml_op op = ASR_TENSOR_INFO.at(type);
-        ggml_backend_buffer_type_t buft = select_weight_buft(hparams, meta, op, buft_list);
+        ggml_backend_buffer_type_t buft = bench_cpu_decoder && system != ASR_SYSTEM_ENCODER ? ggml_backend_cpu_buffer_type() : select_weight_buft(hparams, meta, op, buft_list);
         if (!buft) {
             throw std::runtime_error(format("failed to find a compatible buffer type for tensor %s", ASR_TENSOR_NAMES.at(system).at(type)));
         }
@@ -3455,10 +3457,13 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
         return nullptr;
     }
 
+    const bool bench_cpu_decoder = ctx->params.use_gpu && std::getenv("WHISPER_BENCH_CPU_DECODER") != nullptr;
+    const auto decoder_backend = bench_cpu_decoder ? state->backends.back() : state->backends.front();
+    const auto decoder_backends = bench_cpu_decoder ? std::vector<ggml_backend_t>{decoder_backend} : state->backends;
     // at this point, we don't know yet how many decoders will be used
     // later during decoding, if more decoders are used, we will recreate the KV cache respectively
     state->kv_self_n_dec = 1;
-    if (!whisper_kv_cache_init(state->kv_self, state->backends[0], ctx->itype,
+    if (!whisper_kv_cache_init(state->kv_self, decoder_backend, ctx->itype,
                 ctx->model.hparams.n_text_state,
                 ctx->model.hparams.n_text_layer,
                 GGML_PAD(ctx->model.hparams.n_text_ctx, 256))) {
@@ -3472,7 +3477,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
         WHISPER_LOG_INFO("%s: kv self size  = %7.2f MB\n", __func__, memory_size / 1e6);
     }
 
-    if (!whisper_kv_cache_init(state->kv_cross, state->backends[0], ctx->itype,
+    if (!whisper_kv_cache_init(state->kv_cross, decoder_backend, ctx->itype,
                 ctx->model.hparams.n_text_state,
                 ctx->model.hparams.n_text_layer,
                 GGML_PAD(ctx->model.hparams.n_audio_ctx, 256))) {
@@ -3608,7 +3613,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
 
     // decoder allocator
     {
-        bool ok = whisper_sched_graph_init(state->sched_decode, state->backends,
+        bool ok = whisper_sched_graph_init(state->sched_decode, decoder_backends,
                 [&]() {
                     const auto & hparams = ctx->model.hparams;
 
@@ -7264,7 +7269,7 @@ int whisper_full_with_state(
                     // overallocate to workaround KV cache fragmentation issues
                     const int factor = n_decoders_cur > 1 ? n_decoders_cur + 2 : 1;
 
-                    if (!whisper_kv_cache_init(state->kv_self, state->backends[0], ctx->itype,
+                    if (!whisper_kv_cache_init(state->kv_self, (ctx->params.use_gpu && std::getenv("WHISPER_BENCH_CPU_DECODER")) ? state->backends.back() : state->backends.front(), ctx->itype,
                                 ctx->model.hparams.n_text_state,
                                 ctx->model.hparams.n_text_layer,
                                 GGML_PAD(ctx->model.hparams.n_text_ctx, 256)*factor)) {
