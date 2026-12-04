@@ -3,7 +3,7 @@
 #include <cstdlib>
 #include <string>
 
-extern "C" JNIEXPORT jlong JNICALL Java_pl_whisperlive_BenchmarkActivity_openModel(
+extern "C" JNIEXPORT jlong JNICALL Java_pl_whisperlive_BenchWorkerService_openModel(
     JNIEnv * env, jclass, jstring path, jboolean gpu, jstring nativeDir) {
     const char * dir = env->GetStringUTFChars(nativeDir, nullptr);
     if (dir) { setenv("ADSP_LIBRARY_PATH", dir, 1); env->ReleaseStringUTFChars(nativeDir, dir); }
@@ -16,7 +16,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_pl_whisperlive_BenchmarkActivity_openMod
     env->ReleaseStringUTFChars(path, p);
     return reinterpret_cast<jlong>(ctx);
 }
-extern "C" JNIEXPORT jstring JNICALL Java_pl_whisperlive_BenchmarkActivity_backends(
+extern "C" JNIEXPORT jstring JNICALL Java_pl_whisperlive_BenchWorkerService_backends(
     JNIEnv * env, jclass, jlong ptr) {
     auto * ctx = reinterpret_cast<whisper_context *>(ptr);
     std::string names;
@@ -26,7 +26,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_pl_whisperlive_BenchmarkActivity_backe
     }
     return env->NewStringUTF(names.c_str());
 }
-extern "C" JNIEXPORT jfloatArray JNICALL Java_pl_whisperlive_BenchmarkActivity_mel(
+extern "C" JNIEXPORT jfloatArray JNICALL Java_pl_whisperlive_BenchWorkerService_mel(
     JNIEnv * env, jclass, jlong ptr, jfloatArray samples, jint threads) {
     auto * ctx = reinterpret_cast<whisper_context *>(ptr);
     if (!ctx || !samples) return nullptr;

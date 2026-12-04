@@ -2,11 +2,14 @@ plugins {
   id 'com.android.application'
 }
 
-def bench = System.getenv('WHISPER_BENCH') ?: 'cpu'
+def bench = System.getenv('WHISPER_BENCH') ?: 'all'
 android {
   namespace "pl.whisperlive"
   buildFeatures { buildConfig true }
-  if (bench == "mtk") { sourceSets.main.java.srcDir("src/mtk/java") }
+  if (bench == "all") {
+    sourceSets.main.java.srcDir("src/mtk/java")
+    sourceSets.main.jniLibs.srcDir("src/unified/jniLibs")
+  }
   packagingOptions { jniLibs { useLegacyPackaging true; if (bench == "opencl") excludes += ["**/libOpenCL.so"]; keepDebugSymbols += ["**/libggml-htp-*.so"] } }
   if (bench == "hexagon") { sourceSets.main.jniLibs.srcDir("src/hexagon/jniLibs") }
   compileSdkVersion 36
@@ -17,14 +20,14 @@ android {
 
   defaultConfig {
     applicationId "pl.whisperlive.bench." + bench
-    manifestPlaceholders = [benchName: "Whisper Bench " + bench]
+    manifestPlaceholders = [benchName: bench == "all" ? "Whisper Benchmark" : "Whisper Bench " + bench]
     buildConfigField "String", "BENCH", "\""+bench+"\""
     minSdkVersion 29
     targetSdkVersion 31
-    versionCode 5
-    versionName "0.1.1-bench"
+    versionCode 6
+    versionName "0.2.0-bench"
 
-    externalNativeBuild {
+    if (bench != 'all') externalNativeBuild {
       cmake {
         cppFlags ""
         arguments "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BENCH="+bench,
@@ -39,7 +42,7 @@ android {
 
   buildTypes {
     debug {
-      externalNativeBuild {
+      if (bench != 'all') externalNativeBuild {
         cmake { arguments "-DCMAKE_BUILD_TYPE=Release" }
       }
     }
@@ -49,13 +52,13 @@ android {
         signingConfig signingConfigs.debug
       }
       minifyEnabled false
-      externalNativeBuild {
+      if (bench != 'all') externalNativeBuild {
         cmake { arguments "-DCMAKE_BUILD_TYPE=Release" }
       }
     }
   }
 
-  externalNativeBuild {
+  if (bench != 'all') externalNativeBuild {
     cmake {
       path "src/main/jni/whisper/CMakeLists.txt"
       if (System.getenv("WHISPER_CI_UNSIGNED") == "1") {
@@ -73,7 +76,7 @@ android {
 }
 
 dependencies {
-  if (bench == "mtk") {
+  if (bench == "all") {
     implementation "com.google.ai.edge.litert:litert:2.3.0"
     implementation "com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.0"
   }

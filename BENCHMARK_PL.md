@@ -1,14 +1,8 @@
-# Whisper Benchmark 0.1.1 (gałąź benchmark)
-Oddzielne APK i identyfikatory pakietu, bez ingerencji w produkcyjne Whisper Live. GitHub Actions publikuje podpisane APK jako Artifacts i osobne Pre-releases z tagiem bench-vX.Y.Z (nie produkcyjne Releases). Dostępne są tylko warianty, które udało się zbudować i podpisać. Każdy backend ma osobne APK, aby crash eksperymentalnego sterownika nie blokował testu CPU.
-- cpu: standardowy GGML ARM64.
-- cpuopt: ARMv8.2 dotprod + fp16, KleidiAI (oba telefony).
-- snapcpu: ARMv8.6 i8mm + KleidiAI (Edge 50 Ultra; nie instalować na starszym CPU bez i8mm).
-- vulkan: GPU + CPU (oba telefony).
-- opencl: systemowy sterownik OpenCL (głównie Adreno; zależne od udostępnienia biblioteki przez OEM).
-- hexagon: eksperymentalny GGML HTP (Qualcomm, nie MediaTek). SDK z kontenera toolchain. Skels wymagają działającego FastRPC na telefonie.
-- mtk: LiteRT/NeuroPilot, **tylko enkoder**, model Whisper Tiny AOT MT6878. Pobierz whisper_tiny_30s_f32_MediaTek_MT6878.tflite z https://huggingface.co/litert-community/whisper-tiny/tree/main i wybierz dodatkowo GGML Tiny do przygotowania mel. Runtime OEM może wymagać dodatkowych bibliotek. Samo żądanie NPU nie stanowi dowodu rzeczywistego offloadu. Nie porównuj wyniku encode z pełną transkrypcją GGML.
-## Aktualizacje
-Każdy wariant sprawdza własne APK przy starcie i na żądanie. Aktualizator wybiera najwyższą wersję bench-vX.Y.Z zawierającą odpowiedni asset, ignorując produkcyjne wydania i inne warianty. Weryfikuje pakiet, versionCode, versionName, podpis i SHA-256, jeżeli dostępne. Instalacja po potwierdzeniu Androida. Wybrane pliki są zapamiętywane przez trwałe uprawnienia SAF, a ustawienia przez SharedPreferences. Pierwszą wersję z aktualizatorem należy zainstalować ręcznie.
-
+# Whisper Benchmark 0.2.0 — jeden APK
+Gałąź benchmark, pakiet pl.whisperlive.bench.all, plik WhisperBench-all-arm64.apk. Produkcyjny Whisper Live pozostaje niezależny. Poprzednie APK wariantów można odinstalować po zainstalowaniu nowej aplikacji; nie aktualizują się do nowego identyfikatora pakietu. AutoUpdate nowej aplikacji wybiera wyłącznie WhisperBench-all-arm64.apk z pre-release bench-vX.Y.Z.
 ## Test
-Wybierz ten sam GGML (np. small-q8_0), ten sam plik audio i limit 120 s, 6 wątków. Odłącz ładowarkę, zachowaj jasność ekranu, schłodź telefon między testami. Raport można udostępnić jako tekst. Pomiar energii dotyczy całego urządzenia z BatteryManager (nie samego SoC), bez odejmowania idle. Brak danych lub ładowanie = N/D. Model i dekodowanie wejścia poza czasem inferencji. Każdy wariant GGML przetwarza identyczne niezależne bloki 30 s, bez overlap. NPU testuje osobno 30 s mel wielokrotnie. 
+Wybierz GGML (np. small-q8_0), plik audio, 120 s, 6 wątków i przerwę 15–60 s. Wszystkie wybrane i dostępne backendy są testowane kolejno. Wspólne PCM mono 16 kHz i model są przygotowywane raz, czasy inicjalizacji oraz inferencji osobno. Każdy backend działa w osobnym procesie, rozłączenie procesu oznacza błąd i kolejka przechodzi dalej. Timeout 15 min na backend. STOP przerywa kolejkę. Raport TXT zapisywany po każdym wyniku; można go udostępnić lub zapisać. W raporcie prędkość RT, czas, CPU procesu, temperatura, moc całego telefonu, mWh i mWh/min audio, tekst oraz backendy. Wynik mocy jest szacunkiem BatteryManager bez odejmowania idle; odłącz ładowarkę.
+## Backend
+CPU bazowy, CPU DotProd/FP16/KleidiAI, CPU I8MM/KleidiAI, Vulkan, OpenCL, Hexagon HTP, MediaTek. Backend niezbudowany lub niewspierany jest jawnie pomijany. Procesy testowe są izolowane, a biblioteki natywne kompilowane niezależnie i pakowane do jednego APK. CI publikuje wyłącznie jeden podpisany APK; jeśli niektóre silniki nie zbudują się, aplikacja raportuje ich brak. Wymagany przynajmniej CPU. Nie ma gwarancji rzeczywistego offloadu wszystkich operacji.
+## MediaTek MT6878
+Opcjonalnie wybierz model Whisper Tiny AOT MT6878 z https://huggingface.co/litert-community/whisper-tiny/tree/main oraz GGML z 80 pasmami mel. Test tylko enkodera, oznaczony oddzielnie. Brak pliku lub inny SoC = pominięty. Rzeczywista akceleracja wymaga potwierdzenia na urządzeniu.

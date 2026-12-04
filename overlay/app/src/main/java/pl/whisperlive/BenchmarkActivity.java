@@ -6,133 +6,151 @@ import android.net.Uri;
 import android.os.*;
 import android.view.WindowManager;
 import android.widget.*;
-import com.whispercpp.java.whisper.WhisperLib;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class BenchmarkActivity extends Activity {
-    static native long openModel(String path, boolean gpu, String nativeDir);
-    static native String backends(long ptr);
-    static native float[] mel(long ptr, float[] samples, int threads);
-    private final AtomicBoolean cancelled = new AtomicBoolean();
-    private volatile boolean running;
-    private Uri model, audio, npuModel;
-    private TextView result, chosen;
-    private Button start, stop, pickModel, pickAudio, pickNpu, share;
-    private Spinner threads, duration;
-    private String report = "";
+    private static final String[] MODES={"cpu","cpuopt","snapcpu","vulkan","opencl","hexagon","mtk"};
+    private static final Class<?>[] SERVICES={BenchWorkerService.Cpu.class,BenchWorkerService.Cpuopt.class,BenchWorkerService.Snapcpu.class,BenchWorkerService.Vulkan.class,BenchWorkerService.Opencl.class,BenchWorkerService.Hexagon.class,BenchWorkerService.Mtk.class};
+    private static final String PREFS="benchmark_settings";
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private final AtomicBoolean cancelled=new AtomicBoolean();
+    private final StringBuilder report=new StringBuilder();
+    private final CheckBox[] enabled=new CheckBox[MODES.length];
+    private Uri model,audio,npu;
+    private TextView result,chosen,status;
+    private Button start,stop,share,save,pickModel,pickAudio,pickNpu;
+    private Spinner threads,duration,cooldown;
     private GithubUpdater updater;
-    private static final String PREFS = "benchmark_settings";
-    private static final String MODE = BuildConfig.BENCH;
-    private static final int RATE=16000;
-    @Override public void onCreate(Bundle b) {
+    private boolean running,preparing,destroyed;
+    private File work,reportFile;
+    private int index=-1,workerPid,nt,sampleCount,cooldownMs,passed,failed,skipped;
+    private boolean[] selected;
+    private ServiceConnection connection;
+    private Runnable timeout,nextTask;
+    private String progress="";
+    private int generation;
+
+    @Override public void onCreate(Bundle b){
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        LinearLayout l=new LinearLayout(this); l.setOrientation(1); l.setPadding(24,24,24,24);
-        ScrollView s=new ScrollView(this); s.addView(l); setContentView(s);
-        TextView title=new TextView(this); title.setTextSize(24); title.setText("Whisper Benchmark — "+MODE); l.addView(title);
-        Button update=button(l,"Sprawdź aktualizację",()->updater.check(true));
-        updater=new GithubUpdater(this,update,()->running);
+        reportFile=new File(getFilesDir(),"last_benchmark.txt");
+        LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(24,24,24,24);ScrollView sc=new ScrollView(this);sc.addView(l);setContentView(sc);
+        TextView title=new TextView(this);title.setTextSize(24);title.setText("Whisper Benchmark");l.addView(title);
+        Button update=button(l,"Sprawdź aktualizację",()->updater.check(true));updater=new GithubUpdater(this,update,()->running);
         TextView version=new TextView(this);version.setText("Wersja "+updater.installedVersion());l.addView(version);
-        chosen=new TextView(this); l.addView(chosen);
+        chosen=new TextView(this);l.addView(chosen);
         pickModel=button(l,"Wybierz model GGML .bin",()->pick(1));
-        pickAudio=button(l,"Wybierz audio (MP3/M4A/WAV)",()->pick(2));
-        if(MODE.equals("mtk")) {
-            pickNpu=button(l,"Wybierz Whisper Tiny .tflite MT6878",()->pick(3));
-            TextView note=new TextView(this); note.setText("LiteRT/NeuroPilot: benchmark enkodera, nie pełna transkrypcja. Użyj także GGML Tiny do mel."); l.addView(note);
-        }
+        pickAudio=button(l,"Wybierz plik audio",()->pick(2));
+        pickNpu=button(l,"Opcjonalnie: Whisper Tiny MT6878 .tflite",()->pick(3));
         threads=spinner(l,"Wątki CPU",new String[]{"1","2","4","6","8"},3);
-        duration=spinner(l,"Maksymalny czas audio [s]",new String[]{"30","60","120","180"},2);
-        start=button(l,"START BENCHMARK",this::start);
-        stop=button(l,"STOP",()->{cancelled.set(true); try {WhisperLib.setAbortRequested(true);}catch(Throwable ignored){}});
-        share=button(l,"Udostępnij raport",()->{Intent i=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report);startActivity(Intent.createChooser(i,"Raport"));});
-        result=new TextView(this); result.setTextSize(15); result.setTextIsSelectable(true); l.addView(result);
-        restoreSettings();
-        refresh();
-        updater.check(false);
+        duration=spinner(l,"Długość próbki audio [s]",new String[]{"30","60","120","180"},2);
+        cooldown=spinner(l,"Przerwa między testami [s]",new String[]{"0","15","30","60"},1);
+        for(int i=0;i<MODES.length;i++){CheckBox box=new CheckBox(this);box.setText(MODES[i]+(i==6?" — tylko enkoder NPU":""));box.setChecked(true);l.addView(box);enabled[i]=box;}
+        start=button(l,"START — testuj wybrane backendy",this::start);
+        stop=button(l,"STOP",this::stop);
+        share=button(l,"Udostępnij wspólny raport",()->startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report.toString()),"Raport")));
+        save=button(l,"Zapisz wspólny log TXT",()->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"WhisperBenchmark-"+Build.MODEL+".txt"),4));
+        status=new TextView(this);status.setTextSize(16);l.addView(status);
+        result=new TextView(this);result.setTextSize(14);result.setTextIsSelectable(true);l.addView(result);
+        restore();
+        try{if(reportFile.isFile()){try(InputStream in=new FileInputStream(reportFile)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);report.append(new String(out.toByteArray(),StandardCharsets.UTF_8));}}}catch(IOException ignored){}
+        refresh();updater.check(false);
     }
-    private Button button(LinearLayout l,String text,Runnable r){Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setOnClickListener(v->r.run());l.addView(b);return b;}
+    private Button button(LinearLayout l,String t,Runnable r){Button b=new Button(this);b.setText(t);b.setAllCaps(false);b.setOnClickListener(v->r.run());l.addView(b);return b;}
     private Spinner spinner(LinearLayout l,String label,String[] items,int selected){TextView t=new TextView(this);t.setText(label);l.addView(t);Spinner s=new Spinner(this);s.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,items));s.setSelection(selected);l.addView(s);return s;}
-    private void pick(int id){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);startActivityForResult(i,id);}
+    private void pick(int id){startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),id);}
     @Override protected void onActivityResult(int id,int code,Intent data){
-        super.onActivityResult(id,code,data);
-        if(updater!=null&&updater.onActivityResult(id))return;
-        if(code!=RESULT_OK||data==null||data.getData()==null||id<1||id>3)return;
-        Uri uri=data.getData();
-        try { getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION); }
-        catch(SecurityException e){Toast.makeText(this,"Dostęp do pliku może wymagać ponownego wyboru po aktualizacji.",Toast.LENGTH_LONG).show();}
-        if(id==1)model=uri;if(id==2)audio=uri;if(id==3)npuModel=uri;
-        saveSettings();refresh();
+        super.onActivityResult(id,code,data);if(updater.onActivityResult(id))return;
+        if(code!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();
+        if(id==4){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Brak pliku");out.write(report.toString().getBytes(StandardCharsets.UTF_8));}catch(Exception e){toast(e.toString());}return;}
+        if(id<1||id>3)return;
+        try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException ignored){}
+        if(id==1)model=uri;if(id==2)audio=uri;if(id==3)npu=uri;persist();refresh();
     }
-    private Uri savedUri(SharedPreferences prefs,String key){
-        String value=prefs.getString(key,"");
-        if(value.isEmpty())return null;
-        Uri uri=Uri.parse(value);
-        for(UriPermission permission:getContentResolver().getPersistedUriPermissions())
-            if(permission.isReadPermission()&&uri.equals(permission.getUri()))return uri;
+    private void toast(String t){Toast.makeText(this,t,Toast.LENGTH_LONG).show();}
+    private Uri restored(SharedPreferences p,String key){String s=p.getString(key,"");if(s.isEmpty())return null;Uri u=Uri.parse(s);for(UriPermission g:getContentResolver().getPersistedUriPermissions())if(g.isReadPermission()&&u.equals(g.getUri()))return u;return null;}
+    private void restore(){SharedPreferences p=getSharedPreferences(PREFS,MODE_PRIVATE);model=restored(p,"model");audio=restored(p,"audio");npu=restored(p,"npu");threads.setSelection(Math.max(0,Math.min(4,p.getInt("threads",3))));duration.setSelection(Math.max(0,Math.min(3,p.getInt("duration",2))));cooldown.setSelection(Math.max(0,Math.min(3,p.getInt("cooldown",1))));for(int i=0;i<MODES.length;i++)enabled[i].setChecked(p.getBoolean(MODES[i],true));}
+    private void persist(){SharedPreferences.Editor e=getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("model",model==null?"":model.toString()).putString("audio",audio==null?"":audio.toString()).putString("npu",npu==null?"":npu.toString()).putInt("threads",threads.getSelectedItemPosition()).putInt("duration",duration.getSelectedItemPosition()).putInt("cooldown",cooldown.getSelectedItemPosition());for(int i=0;i<MODES.length;i++)e.putBoolean(MODES[i],enabled[i].isChecked());e.apply();}
+    @Override protected void onPause(){persist();super.onPause();}
+    private String name(Uri u){return u==null?"—":u.getLastPathSegment();}
+    private void refresh(){chosen.setText("GGML: "+name(model)+"\nAudio: "+name(audio)+"\nNPU: "+name(npu));start.setEnabled(!running&&model!=null&&audio!=null);stop.setEnabled(running);pickModel.setEnabled(!running);pickAudio.setEnabled(!running);pickNpu.setEnabled(!running);threads.setEnabled(!running);duration.setEnabled(!running);cooldown.setEnabled(!running);for(CheckBox b:enabled)b.setEnabled(!running);share.setEnabled(!running&&report.length()>0);save.setEnabled(!running&&report.length()>0);status.setText(progress);result.setText(report);}
+    private void log(String t){report.append(t);result.setText(report);try(FileOutputStream out=new FileOutputStream(reportFile)){out.write(report.toString().getBytes(StandardCharsets.UTF_8));out.getFD().sync();}catch(IOException e){toast("Błąd zapisu logu: "+e);}}
+    private void copy(Uri uri,File f)throws IOException{try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(f)){if(in==null)throw new IOException("Brak pliku");byte[] b=new byte[1024*1024];int n;while((n=in.read(b))!=-1){if(cancelled.get())throw new IOException("Anulowano");out.write(b,0,n);}}}
+    private int value(Spinner s){return Integer.parseInt(s.getSelectedItem().toString());}
+    private void start(){
+        if(running)return;if(updater.isRunning()){toast("Trwa sprawdzanie lub pobieranie aktualizacji.");return;}
+        persist();selected=new boolean[MODES.length];boolean any=false;for(int i=0;i<MODES.length;i++){selected[i]=enabled[i].isChecked();any|=selected[i];}if(!any){toast("Wybierz backend");return;}
+        running=true;preparing=true;cancelled.set(false);index=-1;passed=failed=skipped=0;report.setLength(0);nt=value(threads);int sec=value(duration);cooldownMs=1000*value(cooldown);
+        progress="Przygotowanie wspólnej próbki audio i modelu";refresh();
+        log("Whisper Benchmark "+updater.installedVersion()+"\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+soc()+"\nModel: "+name(model)+"\nAudio: "+name(audio)+"\nNPU: "+name(npu)+"\nWątki: "+nt+" | Limit: "+sec+" s | Przerwa: "+cooldownMs/1000+" s\nData: "+new Date()+"\n");
+        work=new File(getCacheDir(),"suite-"+SystemClock.elapsedRealtime());
+        new Thread(()->{
+            try{
+                if(!work.mkdirs())throw new IOException("Brak katalogu testu");
+                copy(model,new File(work,"model.bin"));if(npu!=null&&selected[6]&&isMtk())copy(npu,new File(work,"npu.tflite"));
+                final int[] count={0};int max=sec*16000;
+                try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(new File(work,"audio.f32"))))){
+                    try{ImportedAudioDecoder.stream(this,audio,cancelled,(a,n,d)->{if(cancelled.get())throw new InterruptedException();int k=Math.min(n,max-count[0]);for(int i=0;i<k;i++)out.writeFloat(a[i]);count[0]+=k;if(count[0]==max)throw new SampleComplete();});}catch(SampleComplete done){}
+                }
+                if(count[0]<16000||cancelled.get())throw new IOException("Brak wystarczającej próbki lub anulowano");
+                handler.post(()->{if(destroyed){deleteWork();return;}preparing=false;sampleCount=count[0];log(String.format(Locale.ROOT,"PCM wspólne: %.2f s / mono 16 kHz\n",sampleCount/16000.));if(cancelled.get())finish();else next();});
+            }catch(Throwable e){handler.post(()->{preparing=false;if(destroyed){deleteWork();return;}log("\nBŁĄD przygotowania: "+e+"\n");failed++;finish();});}
+        },"prepare-suite").start();
+    }
+    private static String soc(){return Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:Build.HARDWARE;}
+    private boolean isMtk(){String s=(soc()+" "+Build.HARDWARE+" "+Build.MODEL+" "+Build.MANUFACTURER).toLowerCase(Locale.ROOT);return s.contains("mt6878")||s.contains("dimensity")||s.contains("mediatek")||s.contains("g86");}
+    private boolean isQualcomm(){String s=(soc()+" "+Build.HARDWARE+" "+Build.MODEL).toLowerCase(Locale.ROOT);return s.contains("sm8")||s.contains("qualcomm")||s.contains("qcom")||s.contains("snapdragon")||s.contains("edge 50 ultra");}
+    private boolean cpuFeature(String flag){try(BufferedReader r=new BufferedReader(new FileReader("/proc/cpuinfo"))){String line;while((line=r.readLine())!=null)if(line.toLowerCase(Locale.ROOT).startsWith("features")&&Arrays.asList(line.trim().split("\\s+")).contains(flag))return true;}catch(IOException ignored){}return false;}
+    private String skipReason(int i){
+        if(!selected[i])return "wyłączony przez użytkownika";
+        if(i==1&&!cpuFeature("asimddp"))return "brak potwierdzonego ARM DotProd";
+        if(i==2&&(!cpuFeature("i8mm")||!cpuFeature("asimddp")))return "brak potwierdzonego I8MM/DotProd";
+        if(i==5&&!isQualcomm())return "Hexagon wymaga Qualcomm";
+        if(i==6&&(!isMtk()||npu==null))return !isMtk()?"model NPU MT6878 tylko dla MediaTek":"nie wybrano modelu MT6878";
+        File lib=new File(getApplicationInfo().nativeLibraryDir,"libwhisper_"+(i==6?"cpu":MODES[i])+".so");if(!lib.isFile())return "backend nie został skompilowany do tego APK";
         return null;
     }
-    private void restoreSettings(){
-        SharedPreferences prefs=getSharedPreferences(PREFS,MODE_PRIVATE);
-        model=savedUri(prefs,"model");audio=savedUri(prefs,"audio");npuModel=savedUri(prefs,"npu");
-        threads.setSelection(Math.max(0,Math.min(4,prefs.getInt("threads",3))));
-        duration.setSelection(Math.max(0,Math.min(3,prefs.getInt("duration",2))));
+    private void next(){
+        if(!running||destroyed)return;if(cancelled.get()){finish();return;}
+        while(++index<MODES.length){
+            String reason=skipReason(index);if(reason!=null){skipped++;log("\n=== "+MODES[index]+" | POMINIĘTY: "+reason+" ===\n");continue;}
+            break;
+        }
+        if(index>=MODES.length){finish();return;}
+        final int token=++generation;workerPid=0;progress="Test "+(index+1)+"/"+MODES.length+": "+MODES[index];status.setText(progress);log("\n=== "+MODES[index]+" | START ===\n");
+        Messenger response=new Messenger(new Handler(Looper.getMainLooper(),msg->{
+            if(token!=generation||!running)return true;
+            Bundle b=msg.getData();if(msg.what==BenchWorkerService.HELLO){workerPid=b.getInt("pid");}
+            else if(msg.what==BenchWorkerService.PROGRESS){status.setText(progress+" — "+b.getString("text",""));}
+            else if(msg.what==BenchWorkerService.DONE){workerPid=b.getInt("pid",workerPid);complete(b.getBoolean("success"),b.getString("text",""));}
+            return true;
+        }));
+        connection=new ServiceConnection(){
+            @Override public void onServiceConnected(ComponentName name,IBinder binder){if(token!=generation||!running)return;try{
+                Message msg=Message.obtain(null,BenchWorkerService.RUN);msg.replyTo=response;Bundle b=new Bundle();b.putInt("threads",nt);b.putInt("samples",sampleCount);b.putString("model",new File(work,"model.bin").getAbsolutePath());b.putString("pcm",new File(work,"audio.f32").getAbsolutePath());b.putString("npu",new File(work,"npu.tflite").getAbsolutePath());msg.setData(b);new Messenger(binder).send(msg);
+            }catch(Exception e){complete(false,"IPC: "+e);}}
+            @Override public void onServiceDisconnected(ComponentName name){if(token==generation&&running)complete(false,"Proces backendu zakończył się niespodziewanie (np. native crash).");}
+            @Override public void onBindingDied(ComponentName name){if(token==generation&&running)complete(false,"Proces backendu utracił połączenie.");}
+            @Override public void onNullBinding(ComponentName name){if(token==generation&&running)complete(false,"Backend nie udostępnił interfejsu.");}
+        };
+        try{if(!bindService(new Intent(this,SERVICES[index]),connection,Context.BIND_AUTO_CREATE)){complete(false,"Nie można uruchomić procesu");return;}}catch(Exception e){complete(false,e.toString());return;}
+        timeout=()->{if(token==generation&&running)complete(false,"Timeout backendu (15 min).");};handler.postDelayed(timeout,15*60_000L);
     }
-    private void saveSettings(){
-        getSharedPreferences(PREFS,MODE_PRIVATE).edit()
-                .putString("model",model==null?"":model.toString())
-                .putString("audio",audio==null?"":audio.toString())
-                .putString("npu",npuModel==null?"":npuModel.toString())
-                .putInt("threads",threads.getSelectedItemPosition())
-                .putInt("duration",duration.getSelectedItemPosition()).apply();
+    private void detach(){
+        generation++;if(timeout!=null)handler.removeCallbacks(timeout);timeout=null;
+        if(connection!=null){try{unbindService(connection);}catch(Exception ignored){}connection=null;}
+        if(workerPid>0&&workerPid!=android.os.Process.myPid())android.os.Process.killProcess(workerPid);workerPid=0;
     }
-    @Override protected void onPause(){saveSettings();super.onPause();}
-    private String name(Uri u){return u==null?"—":u.getLastPathSegment();}
-    private void refresh(){chosen.setText("Model: "+name(model)+"\nAudio: "+name(audio)+(MODE.equals("mtk")?"\nTFLite: "+name(npuModel):""));start.setEnabled(!running&&model!=null&&audio!=null&&(!MODE.equals("mtk")||npuModel!=null));stop.setEnabled(running);pickModel.setEnabled(!running);pickAudio.setEnabled(!running);if(pickNpu!=null)pickNpu.setEnabled(!running);threads.setEnabled(!running);duration.setEnabled(!running);share.setEnabled(!report.isEmpty()&&!running);}
-    private void show(String t){runOnUiThread(()->result.setText(t));}
-    private File copy(Uri uri,String file) throws IOException{File f=new File(getCacheDir(),file);try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(f)){if(in==null)throw new IOException("Nie można odczytać pliku");byte[] b=new byte[1024*1024];int n;while((n=in.read(b))!=-1){if(cancelled.get())throw new IOException("Anulowano");out.write(b,0,n);}}return f;}
-    private void start(){if(running)return;if(updater.isRunning()){Toast.makeText(this,"Zakończ sprawdzanie lub pobieranie aktualizacji.",Toast.LENGTH_SHORT).show();return;}saveSettings();running=true;cancelled.set(false);report="";refresh();int nt=Integer.parseInt(threads.getSelectedItem().toString()),sec=Integer.parseInt(duration.getSelectedItem().toString());new Thread(()->runBench(nt,sec),"whisper-bench").start();}
-    private void runBench(int nt,int sec){
-        StringBuilder r=new StringBuilder("Whisper Bench "+updater.installedVersion()+" / "+MODE+"\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+(Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:Build.HARDWARE)+"\nModel: "+name(model)+"\nAudio: "+name(audio)+"\nWątki: "+nt+"\n");
-        long ctx=0;File f=null,nf=null;PowerMeter meter=null;
-        try{
-            show("Kopiowanie modelu / dekodowanie próbki…");
-            f=copy(model,"bench.ggml"); if(MODE.equals("mtk"))nf=copy(npuModel,"bench.tflite");
-            final float[] pcm=new float[sec*RATE];final int[] count={0};AtomicBoolean decodeStop=new AtomicBoolean();
-            try{ImportedAudioDecoder.stream(this,audio,decodeStop,(a,n,d)->{if(cancelled.get())throw new InterruptedException();int k=Math.min(n,pcm.length-count[0]);System.arraycopy(a,0,pcm,count[0],k);count[0]+=k;if(count[0]==pcm.length)throw new SampleComplete();});}catch(SampleComplete done){}
-            if(count[0]<RATE)throw new IOException("Za mało audio"); if(cancelled.get())throw new InterruptedException();
-            System.loadLibrary("whisper"); boolean gpu=MODE.equals("vulkan")||MODE.equals("opencl")||MODE.equals("hexagon");
-            long init=SystemClock.elapsedRealtime();ctx=openModel(f.getAbsolutePath(),gpu,getApplicationInfo().nativeLibraryDir);
-            if(ctx==0)throw new IOException("Nie można załadować modelu/backendu");
-            String actual=backends(ctx);r.append("Backendy zainicjalizowane: ").append(actual).append("\n").append(WhisperLib.getSystemInfo()).append("\nInit GGML: ").append(SystemClock.elapsedRealtime()-init).append(" ms\n");
-            if(gpu&&!actual.toLowerCase(Locale.ROOT).matches(".*(vulkan|opencl|adreno|htp|hexagon|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");
-            if(gpu)r.append("Hybrydowy backend: operacje nieobsługiwane mogą pracować na CPU. Samo zainicjalizowanie nie dowodzi pełnego offloadu.\n");
-            if(MODE.equals("mtk")){
-                float[] clip=Arrays.copyOf(pcm,30*RATE);float[] features=mel(ctx,clip,nt);if(features==null)throw new IOException("Wymagany model 80-bin mel (Tiny/Base/Small)");
-                Class<?> npu=Class.forName("pl.whisperlive.NpuEncoder");
-                r.append((String)npu.getMethod("run",Activity.class,String.class,float[].class,AtomicBoolean.class).invoke(null,this,nf.getAbsolutePath(),features,cancelled));
-            }else{
-                // Same independent 30-second chunks and greedy decoding for every GGML build.
-                int blocks=(count[0]+30*RATE-1)/(30*RATE); int chars=0;StringBuilder transcript=new StringBuilder();
-                meter=new PowerMeter(this);meter.start();long begin=SystemClock.elapsedRealtime();long cpu=android.os.Process.getElapsedCpuTime();WhisperLib.setAbortRequested(false);
-                for(int pos=0,block=0;pos<count[0];pos+=30*RATE,block++){
-                    if(cancelled.get())throw new InterruptedException();
-                    float[] clip=Arrays.copyOfRange(pcm,pos,Math.min(pos+30*RATE,count[0]));
-                    int rc=WhisperLib.fullTranscribe(ctx,nt,clip,"pl",0,clip.length);
-                    if(rc!=0||cancelled.get())throw new IOException("Przerwano lub błąd Whisper: "+rc);
-                    for(int i=0;i<WhisperLib.getTextSegmentCount(ctx);i++){String t=WhisperLib.getTextSegment(ctx,i);if(t!=null){chars+=t.length();transcript.append(t);}}
-                    long done=Math.min(pos+30*RATE,count[0]);double speed=(done/(double)RATE)/Math.max(.001,(SystemClock.elapsedRealtime()-begin)/1000.0);
-                    show(String.format(Locale.ROOT,"Blok %d/%d — %.2fx RT",block+1,blocks,speed));
-                }
-                double seconds=(SystemClock.elapsedRealtime()-begin)/1000.0;long cpuMs=android.os.Process.getElapsedCpuTime()-cpu;
-                meter.stop();double audioSec=count[0]/(double)RATE;
-                r.append(String.format(Locale.ROOT,"Audio: %.2f s\nCzas inferencji: %.3f s\nPrędkość: %.3fx RT\nCPU procesu: %.3f s\nZnaki: %d\n",audioSec,seconds,audioSec/Math.max(.001,seconds),cpuMs/1000.,chars));
-                r.append(meter.summary(audioSec)).append("\nTranskrypcja:\n").append(transcript);
-            }
-        }catch(Throwable e){r.append("\nBŁĄD / PRZERWANO: ").append(e).append("\n");if(e.getCause()!=null)r.append(e.getCause());}
-        finally{if(meter!=null)meter.stop();if(ctx!=0)WhisperLib.freeContext(ctx);if(f!=null)f.delete();if(nf!=null)nf.delete();report=r.toString();running=false;runOnUiThread(()->{result.setText(report);refresh();});}
+    private void complete(boolean ok,String text){
+        detach();if(ok)passed++;else failed++;log(text+"\n=== "+MODES[index]+" | "+(ok?"OK":"BŁĄD")+" ===\n");
+        if(cancelled.get()){finish();return;}progress="Przerwa przed następnym testem: "+cooldownMs/1000+" s";status.setText(progress);nextTask=this::next;handler.postDelayed(nextTask,cooldownMs);
     }
-    private static class SampleComplete extends Exception {}
-    @Override protected void onDestroy(){cancelled.set(true);super.onDestroy();}
+    private void stop(){cancelled.set(true);if(preparing){status.setText("Anulowanie przygotowania…");return;}if(connection!=null){detach();log("\nTest "+MODES[index]+" przerwany przez użytkownika.\n");}finish();}
+    private void finish(){if(!running)return;detach();if(nextTask!=null)handler.removeCallbacks(nextTask);nextTask=null;running=false;preparing=false;progress=cancelled.get()?"Przerwano":"Zakończono";log("\nPODSUMOWANIE: OK="+passed+", BŁĄD="+failed+", POMINIĘTE="+skipped+(cancelled.get()?", PRZERWANO":"")+"\nMediaTek: tylko enkoder, wyniki nieporównywalne wprost z pełną transkrypcją.\n");deleteWork();refresh();}
+    private void deleteWork(){if(work!=null){File[] files=work.listFiles();if(files!=null)for(File f:files)f.delete();work.delete();}}
+    @Override protected void onDestroy(){destroyed=true;cancelled.set(true);detach();if(nextTask!=null)handler.removeCallbacks(nextTask);if(!preparing)deleteWork();super.onDestroy();}
+    private static class SampleComplete extends Exception{}
 }

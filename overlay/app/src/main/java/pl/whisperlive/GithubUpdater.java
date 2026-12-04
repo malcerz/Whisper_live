@@ -30,7 +30,7 @@ import java.util.function.BooleanSupplier;
 final class GithubUpdater {
     private static final String API = "https://api.github.com/repos/malcerz/Whisper_live/releases?per_page=100&page=";
     private static final String TAG_PREFIX = "bench-v";
-    private static final String APK_NAME = "WhisperBench-" + BuildConfig.BENCH + "-arm64.apk";
+    private static final String APK_NAME = "WhisperBench-all-arm64.apk";
     private static final String ASSETS = "https://github.com/malcerz/Whisper_live/releases/download/";
     private static final int INSTALL_PERMISSION = 2090;
     private static final long MAX_APK = 300L * 1024 * 1024;

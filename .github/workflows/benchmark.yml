@@ -1,4 +1,4 @@
-name: Whisper benchmark APKs
+name: Whisper unified benchmark APK
 on:
   push:
     branches: [benchmark]
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [cpu, cpuopt, snapcpu, vulkan, opencl, hexagon, mtk]
+        backend: [cpu, cpuopt, snapcpu, vulkan, opencl, hexagon]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -37,6 +37,8 @@ jobs:
           sudo apt-get install -y glslc spirv-headers
           mkdir -p "$BENCH_DEPS"
           git clone --depth 1 --branch v1.4.328 https://github.com/KhronosGroup/Vulkan-Headers.git "$BENCH_DEPS/vulkan"
+          mkdir -p "$BENCH_DEPS/spirv/include"
+          cp -a /usr/include/spirv "$BENCH_DEPS/spirv/include/"
       - name: Build OpenCL link library (device driver used at runtime)
         if: matrix.backend == 'opencl'
         run: |
@@ -59,6 +61,7 @@ jobs:
           sudo docker cp "$cid:/opt/hexagon/." /opt/hexagon/
           docker rm "$cid"
           echo "HEXAGON_SDK_ROOT=/opt/hexagon/6.7.0.0" >> "$GITHUB_ENV"
+          echo "HEXAGON_TOOLS_ROOT=/opt/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04" >> "$GITHUB_ENV"
       - name: Apply benchmark overlay
         run: |
           set -euxo pipefail
@@ -79,22 +82,85 @@ jobs:
           find app/.cxx -name 'libggml-htp-*.so' -exec cp -t app/src/hexagon/jniLibs/arm64-v8a/ {} +
           test -f app/src/hexagon/jniLibs/arm64-v8a/libggml-htp-v73.so
           ./gradlew --no-daemon :app:assembleRelease --stacktrace
-      - name: Collect APK
+      - name: Extract native backend from intermediate APK
+        shell: bash
         run: |
-          mkdir -p unsigned
-          cp whisper.cpp/examples/whisper.android.java/app/build/outputs/apk/release/app-release-unsigned.apk unsigned/
+          set -euo pipefail
+          mkdir -p native
+          apk=whisper.cpp/examples/whisper.android.java/app/build/outputs/apk/release/app-release-unsigned.apk
+          unzip -p "$apk" lib/arm64-v8a/libwhisper.so > "native/libwhisper_${WHISPER_BENCH}.so"
+          test -s "native/libwhisper_${WHISPER_BENCH}.so"
+          if unzip -Z1 "$apk" | grep -Fxq 'lib/arm64-v8a/libc++_shared.so'; then
+            unzip -p "$apk" lib/arm64-v8a/libc++_shared.so > native/libc++_shared.so
+          fi
+          if [[ "$WHISPER_BENCH" == hexagon ]]; then
+            unzip -j "$apk" 'lib/arm64-v8a/libggml-htp-*.so' -d native
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: unsigned-bench-${{ matrix.backend }}
+          name: native-${{ matrix.backend }}
+          path: native/
+          if-no-files-found: error
+          retention-days: 1
+  assemble:
+    needs: build
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    env:
+      WHISPER_CI_UNSIGNED: '1'
+      WHISPER_BENCH: all
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;25.2.9519653"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: native-parts
+      - name: Assemble single application with available native engines
+        run: |
+          set -euo pipefail
+          project=whisper.cpp/examples/whisper.android.java
+          rm -rf "$project/app/src/main/java" "$project/app/src/main/res"
+          cp -a overlay/app/. "$project/app/"
+          cp root-patches/build.gradle root-patches/gradle.properties "$project/"
+          cp root-patches/gradle-wrapper.properties "$project/gradle/wrapper/"
+          chmod +x "$project/gradlew"
+          dest="$project/app/src/unified/jniLibs/arm64-v8a"
+          mkdir -p "$dest"
+          test -s native-parts/native-cpu/libwhisper_cpu.so
+          for part in native-parts/native-*; do
+            for lib in "$part"/*.so; do
+              filename=$(basename "$lib")
+              if [[ -e "$dest/$filename" ]]; then cmp "$lib" "$dest/$filename"; else cp "$lib" "$dest/$filename"; fi
+            done
+          done
+          ls -l "$dest"
+          cd "$project"
+          ./gradlew --no-daemon :app:assembleRelease --stacktrace
+      - name: Collect and verify unified APK
+        run: |
+          set -euo pipefail
+          mkdir -p unsigned
+          cp whisper.cpp/examples/whisper.android.java/app/build/outputs/apk/release/app-release-unsigned.apk unsigned/
+          unzip -Z1 unsigned/app-release-unsigned.apk | grep -E 'lib/arm64-v8a/libwhisper_.*\.so$'
+          unzip -Z1 unsigned/app-release-unsigned.apk | grep -Fx 'lib/arm64-v8a/libwhisper_cpu.so'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-unified
           path: unsigned/app-release-unsigned.apk
           retention-days: 1
   sign:
-    needs: build
-    if: always() && !cancelled()
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [cpu, cpuopt, snapcpu, vulkan, opencl, hexagon, mtk]
+    needs: assemble
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -108,12 +174,11 @@ jobs:
       - run: sdkmanager "build-tools;36.0.0"
       - uses: actions/download-artifact@v4
         with:
-          name: unsigned-bench-${{ matrix.backend }}
+          name: unsigned-unified
           path: unsigned
       - name: Sign and verify APK certificate
         shell: bash
         env:
-          BENCH: ${{ matrix.backend }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -134,7 +199,7 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p signed
           "$tools/zipalign" -P 16 -f 4 unsigned/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
-          apk=signed/WhisperBench-${BENCH}-arm64.apk
+          apk=signed/WhisperBench-all-arm64.apk
           "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" verify --verbose "$apk"
           actual="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d ':[:space:]')"
@@ -146,13 +211,13 @@ jobs:
           echo "::notice::APK signature verified against the developer keystore."
       - uses: actions/upload-artifact@v4
         with:
-          name: WhisperBench-${{ matrix.backend }}-signed
+          name: WhisperBench-all-signed
           path: signed/
           if-no-files-found: error
           retention-days: 30
   publish:
     needs: sign
-    if: always() && !cancelled() && github.ref == 'refs/heads/benchmark'
+    if: success() && github.ref == 'refs/heads/benchmark'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -162,7 +227,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: WhisperBench-*-signed
+          name: WhisperBench-all-signed
           path: benchmark-signed
       - name: Publish available signed benchmark APKs as pre-release
         shell: bash
@@ -176,7 +241,7 @@ jobs:
           TAG="bench-v$VERSION"
           shopt -s nullglob
           apks=()
-          for apk in benchmark-signed/*/WhisperBench-*-arm64.apk; do
+          for apk in benchmark-signed/WhisperBench-all-arm64.apk; do
             grep -q '^APK_SIGNING_MODE=developer-keystore$' "$(dirname "$apk")/signing-info.txt"
             test -s "$apk"
             apks+=("$apk")
@@ -195,5 +260,5 @@ jobs:
               if ! grep -Fxq "$(basename "$apk")" <<< "$existing"; then gh release upload "$TAG" "$apk"; fi
             done
           else
-            gh release create "$TAG" "${apks[@]}" --target "$GITHUB_SHA" --prerelease --latest=false --title "Whisper Benchmark $VERSION" --notes "Eksperymentalne, podpisane APK. Dostępne tylko warianty, które przeszły kompilację i weryfikację podpisu. Commit: $GITHUB_SHA"
+            gh release create "$TAG" "${apks[@]}" --target "$GITHUB_SHA" --prerelease --latest=false --title "Whisper Benchmark $VERSION" --notes "Eksperymentalne, podpisane APK. Jedna aplikacja; brakujące backendy oznaczane jako pominięte. Commit: $GITHUB_SHA"
           fi

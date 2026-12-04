@@ -1,0 +1,94 @@
+package pl.whisperlive;
+
+import android.app.Service;
+import android.content.Intent;
+import android.os.*;
+import com.whispercpp.java.whisper.WhisperLib;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Each backend runs in its own non-exported process. Only the coordinator writes the report. */
+public abstract class BenchWorkerService extends Service {
+    static final int RUN=1, HELLO=2, PROGRESS=3, DONE=4, STOP=5;
+    static native long openModel(String path, boolean gpu, String nativeDir);
+    static native String backends(long ptr);
+    static native float[] mel(long ptr,float[] audio,int threads);
+    public static final class Cpu extends BenchWorkerService {String mode(){return "cpu";}}
+    public static final class Cpuopt extends BenchWorkerService {String mode(){return "cpuopt";}}
+    public static final class Snapcpu extends BenchWorkerService {String mode(){return "snapcpu";}}
+    public static final class Vulkan extends BenchWorkerService {String mode(){return "vulkan";}}
+    public static final class Opencl extends BenchWorkerService {String mode(){return "opencl";}}
+    public static final class Hexagon extends BenchWorkerService {String mode(){return "hexagon";}}
+    public static final class Mtk extends BenchWorkerService {String mode(){return "mtk";}}
+    abstract String mode();
+    private final AtomicBoolean cancelled=new AtomicBoolean();
+    private boolean running;
+    private Messenger reply;
+    private final Messenger inbound=new Messenger(new Handler(Looper.getMainLooper(),msg->{
+        if(msg.what==STOP){cancelled.set(true);return true;}
+        if(msg.what!=RUN||running||msg.replyTo==null)return true;
+        running=true;reply=msg.replyTo;
+        Bundle job=new Bundle(msg.getData());send(HELLO,"",android.os.Process.myPid(),false);
+        new Thread(()->run(job),"bench-"+mode()).start();return true;
+    }));
+    @Override public IBinder onBind(Intent intent){return inbound.getBinder();}
+    private void send(int what,String text,int pid,boolean success){
+        Message msg=Message.obtain(null,what);Bundle b=new Bundle();b.putString("text",text);b.putInt("pid",pid);b.putBoolean("success",success);msg.setData(b);
+        try{reply.send(msg);}catch(RemoteException ignored){}
+    }
+    private void run(Bundle job){
+        String mode=mode();StringBuilder r=new StringBuilder();long ctx=0;PowerMeter meter=null;boolean success=false;
+        try {
+            int nt=job.getInt("threads"),count=job.getInt("samples");
+            if(count<16000||count>180*16000)throw new IOException("Nieprawidłowa próbka PCM");
+            float[] pcm=new float[count];
+            try(DataInputStream in=new DataInputStream(new BufferedInputStream(new FileInputStream(job.getString("pcm"))))){
+                for(int i=0;i<count;i++)pcm[i]=in.readFloat();
+            }
+            String lib="whisper_"+(mode.equals("mtk")?"cpu":mode);
+            System.setProperty("whisper.bench.library",lib);
+            System.loadLibrary(lib);
+            boolean gpu=mode.equals("vulkan")||mode.equals("opencl")||mode.equals("hexagon");
+            send(PROGRESS,"Ładowanie modelu",0,false);
+            long init=SystemClock.elapsedRealtime();
+            ctx=openModel(job.getString("model"),gpu,getApplicationInfo().nativeLibraryDir);
+            if(ctx==0)throw new IOException("Nie można załadować modelu/backendu");
+            String actual=backends(ctx);
+            r.append("Backendy: ").append(actual).append("\n").append(WhisperLib.getSystemInfo()).append("\nInit GGML: ").append(SystemClock.elapsedRealtime()-init).append(" ms\n");
+            String names=actual.toLowerCase(Locale.ROOT);
+            if(gpu&&!names.matches(".*(vulkan|opencl|adreno|htp|hexagon|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");
+            if(gpu)r.append("Backend hybrydowy; część operacji może pozostać na CPU. Samo zainicjalizowanie nie dowodzi pełnego offloadu.\n");
+            if(mode.equals("mtk")){
+                float[] features=mel(ctx,Arrays.copyOf(pcm,30*16000),nt);
+                if(features==null)throw new IOException("Wymagany GGML z 80 pasmami mel (Tiny/Base/Small)");
+                Class<?> npu=Class.forName("pl.whisperlive.NpuEncoder");
+                r.append((String)npu.getMethod("run",android.content.Context.class,String.class,float[].class,AtomicBoolean.class).invoke(null,this,job.getString("npu"),features,cancelled));
+            }else{
+                meter=new PowerMeter(this);meter.start();
+                long begin=SystemClock.elapsedRealtime(),cpu=android.os.Process.getElapsedCpuTime();WhisperLib.setAbortRequested(false);
+                int blocks=(count+30*16000-1)/(30*16000);StringBuilder transcript=new StringBuilder();
+                for(int pos=0,block=0;pos<count;pos+=30*16000,block++){
+                    if(cancelled.get())throw new InterruptedException();
+                    float[] clip=Arrays.copyOfRange(pcm,pos,Math.min(pos+30*16000,count));
+                    int rc=WhisperLib.fullTranscribe(ctx,nt,clip,"pl",0,clip.length);
+                    if(rc!=0||cancelled.get())throw new IOException("Przerwano lub błąd Whisper: "+rc);
+                    for(int i=0;i<WhisperLib.getTextSegmentCount(ctx);i++){String t=WhisperLib.getTextSegment(ctx,i);if(t!=null)transcript.append(t);}
+                    double done=Math.min(pos+30*16000,count)/16000.;
+                    send(PROGRESS,String.format(Locale.ROOT,"Blok %d/%d — %.2fx RT",block+1,blocks,done/Math.max(.001,(SystemClock.elapsedRealtime()-begin)/1000.)),0,false);
+                }
+                double seconds=(SystemClock.elapsedRealtime()-begin)/1000.;
+                long cpuMs=android.os.Process.getElapsedCpuTime()-cpu;
+                meter.stop();double audioSec=count/16000.;
+                r.append(String.format(Locale.ROOT,"Audio: %.2f s\nCzas inferencji: %.3f s\nPrędkość: %.3fx RT\nCPU procesu: %.3f s\nZnaki: %d\n",audioSec,seconds,audioSec/Math.max(.001,seconds),cpuMs/1000.,transcript.length()));
+                r.append(meter.summary(audioSec)).append("\nTranskrypcja:\n").append(transcript);
+            }
+            success=true;
+        }catch(Throwable e){r.append("\nBŁĄD: ").append(e).append("\n");if(e.getCause()!=null)r.append(e.getCause()).append("\n");}
+        finally{
+            if(meter!=null)meter.stop();
+            if(ctx!=0)WhisperLib.freeContext(ctx);
+            send(DONE,r.toString(),android.os.Process.myPid(),success);
+        }
+    }
+}

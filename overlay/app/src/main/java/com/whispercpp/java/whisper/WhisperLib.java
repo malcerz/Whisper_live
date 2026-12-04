@@ -2,7 +2,7 @@ package com.whispercpp.java.whisper;
 
 public final class WhisperLib {
     static {
-        System.loadLibrary("whisper");
+        System.loadLibrary(System.getProperty("whisper.bench.library", "whisper"));
     }
 
     private WhisperLib() {}

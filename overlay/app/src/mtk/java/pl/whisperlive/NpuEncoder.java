@@ -1,5 +1,5 @@
 package pl.whisperlive;
-import android.app.Activity;
+import android.content.Context;
 import android.os.SystemClock;
 import com.google.ai.edge.litert.Accelerator;
 import com.google.ai.edge.litert.CompiledModel;
@@ -9,7 +9,7 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class NpuEncoder {
-    public static String run(Activity a,String path,float[] mel,AtomicBoolean cancel) throws Exception {
+    public static String run(Context a,String path,float[] mel,AtomicBoolean cancel) throws Exception {
         long init=SystemClock.elapsedRealtime();
         // AOT MT6878 graph; do not silently substitute the GGML CPU model.
         CompiledModel.Options options=new CompiledModel.Options(Accelerator.NPU);
