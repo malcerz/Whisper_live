@@ -1,4 +1,11 @@
-# Whisper Live Android v1.1.0
+# Whisper Live Android v1.2.0
+
+[Pobierz najnowszy podpisany APK](https://github.com/malcerz/Whisper_live/releases/latest)
+
+## Nowość w v1.2.0
+
+- Import audio: przetworzony/całkowity czas audio, czas pracy, średnia prędkość względem czasu rzeczywistego (× RT), prędkość z ostatnich 3 bloków i ETA. Średnia obejmuje przygotowanie modelu; zakładka nie jest liczona podwójnie. ETA pojawia się po pierwszym bloku, jeśli znana jest długość audio.
+- Przy uruchomieniu aplikacja sprawdza najnowsze stabilne wydanie GitHub; dostępny jest też przycisk ręcznego sprawdzania. Pobieranie i instalacja wymagają zgody użytkownika. Aktualizator sprawdza nazwę pakietu, wersję, certyfikat podpisu i SHA-256, jeżeli GitHub udostępnia sumę. Nie instaluje wersji debug ani starszych wersji. Do aktualizacji potrzebny jest internet, sama transkrypcja pozostaje offline.
 
 Osobna aplikacja oparta na projekcie Whisper Files / whisper.cpp.
 
@@ -45,5 +52,5 @@ Wymagane: JDK 17+, Android SDK 36 i NDK 25.2.9519653. Skrypt może doinstalować
 
 Wyniki:
 
-- `out/WhisperLive-v1.1.0-arm64-debug.apk`
-- `out/WhisperLive-v1.1.0-arm64-release.apk`
+- `out/WhisperLive-v1.2.0-arm64-debug.apk`
+- `out/WhisperLive-v1.2.0-arm64-release.apk`

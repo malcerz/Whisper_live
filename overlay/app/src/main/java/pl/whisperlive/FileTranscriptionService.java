@@ -52,6 +52,8 @@ public final class FileTranscriptionService extends Service {
         final int progress;
         final long elapsedMs;
         final long audioMs;
+        final long totalAudioMs;
+        final double recentSpeed;
         final String status;
         final String error;
         final String preview;
@@ -59,13 +61,15 @@ public final class FileTranscriptionService extends Service {
         final boolean hasTxt;
         final boolean hasSrt;
 
-        Snapshot(boolean busy, int progress, long elapsedMs, long audioMs,
+        Snapshot(boolean busy, int progress, long elapsedMs, long audioMs, long totalAudioMs, double recentSpeed,
                  String status, String error, String preview, String fileName,
                  boolean hasTxt, boolean hasSrt) {
             this.busy = busy;
             this.progress = progress;
             this.elapsedMs = elapsedMs;
             this.audioMs = audioMs;
+            this.totalAudioMs = totalAudioMs;
+            this.recentSpeed = recentSpeed;
             this.status = status;
             this.error = error;
             this.preview = preview;
@@ -89,6 +93,12 @@ public final class FileTranscriptionService extends Service {
     private volatile int progress;
     private volatile long elapsedMs;
     private volatile long audioMs;
+    private volatile long totalAudioMs = -1L;
+    private volatile double recentSpeed;
+    private final long[] recentAudio = new long[3];
+    private final long[] recentWall = new long[3];
+    private int recentIndex;
+    private long previousChunkAt;
     private volatile String status = "Gotowy — wybierz plik audio";
     private volatile String error = "";
     private volatile String preview = "";
@@ -120,6 +130,11 @@ public final class FileTranscriptionService extends Service {
         stopRequested.set(false);
         progress = 0;
         audioMs = 0L;
+        totalAudioMs = -1L;
+        recentSpeed = 0;
+        java.util.Arrays.fill(recentAudio, 0L);
+        java.util.Arrays.fill(recentWall, 0L);
+        recentIndex = 0;
         elapsedMs = 0L;
         error = "";
         preview = "";
@@ -155,7 +170,7 @@ public final class FileTranscriptionService extends Service {
     }
 
     Snapshot snapshot() {
-        return new Snapshot(busy, progress, elapsedMs, audioMs, status, error, preview,
+        return new Snapshot(busy, progress, elapsedMs, audioMs, totalAudioMs, recentSpeed, status, error, preview,
                 fileName, valid(getTxtFile()), valid(getSrtFile()));
     }
 
@@ -202,12 +217,14 @@ public final class FileTranscriptionService extends Service {
                 Chunker chunker = new Chunker(whisper, merger, previewTail, txt, srt);
                 status = "Dekodowanie i transkrypcja: " + fileName;
                 publish(true);
+                previousChunkAt = SystemClock.elapsedRealtime();
                 long decodedSamples = ImportedAudioDecoder.stream(
                         this, audioUri, stopRequested, chunker::feed);
                 if (stopRequested.get()) throw new InterruptedException("Anulowano");
                 chunker.finish();
                 if (stopRequested.get()) throw new InterruptedException("Anulowano");
                 audioMs = decodedSamples * 1000L / SAMPLE_RATE;
+                totalAudioMs = audioMs;
                 if (chunker.subtitleCount == 0) {
                     throw new IOException("Brak rozpoznanej mowy — nie utworzono pustej transkrypcji");
                 }
@@ -224,11 +241,13 @@ public final class FileTranscriptionService extends Service {
             busy = false;
             publish(true);
         } catch (InterruptedException e) {
+            elapsedMs = SystemClock.elapsedRealtime() - startedAt;
             status = "Przerwano transkrypcję pliku";
             busy = false;
             publish(true);
         } catch (Throwable t) {
             error = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+            elapsedMs = SystemClock.elapsedRealtime() - startedAt;
             status = "Błąd transkrypcji pliku";
             busy = false;
             publish(true);
@@ -269,6 +288,7 @@ public final class FileTranscriptionService extends Service {
 
         void feed(float[] samples, int count, long totalDurationUs) throws Exception {
             durationUs = totalDurationUs;
+            if (durationUs > 0) totalAudioMs = durationUs / 1000L;
             int offset = 0;
             while (offset < count) {
                 checkCancelled();
@@ -345,8 +365,20 @@ public final class FileTranscriptionService extends Service {
                 lastSubtitleEndMs = endMs;
             }
             srt.flush();
-            audioMs = (windowStartSamples + audio.length) * 1000L / SAMPLE_RATE;
-            elapsedMs = SystemClock.elapsedRealtime() - startedAt;
+            long now = SystemClock.elapsedRealtime();
+            long nextAudioMs = (windowStartSamples + audio.length) * 1000L / SAMPLE_RATE;
+            recentAudio[recentIndex] = Math.max(0L, nextAudioMs - audioMs);
+            recentWall[recentIndex] = Math.max(1L, now - previousChunkAt);
+            previousChunkAt = now;
+            recentIndex = (recentIndex + 1) % recentAudio.length;
+            long sumAudio = 0, sumWall = 0;
+            for (int i = 0; i < recentAudio.length; i++) {
+                sumAudio += recentAudio[i];
+                sumWall += recentWall[i];
+            }
+            recentSpeed = sumWall > 0 ? (double) sumAudio / sumWall : 0;
+            audioMs = nextAudioMs;
+            elapsedMs = now - startedAt;
             if (durationUs > 0L) {
                 progress = Math.min(99, Math.max(5, (int) (5L + audioMs * 94L / (durationUs / 1000L + 1L))));
             }

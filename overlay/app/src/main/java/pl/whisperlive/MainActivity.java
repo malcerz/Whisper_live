@@ -52,6 +52,8 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private FileTranscriptionService fileService;
     private boolean fileBound;
     private boolean importMode;
+    private GithubUpdater updater;
+    private Button updateButton;
 
     private TextView modelLabel;
     private TextView statusLabel;
@@ -111,6 +113,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         restoreSettings();
         updateModelLabel();
         updateIdleButtons();
+        updater.check(false);
     }
 
     @Override
@@ -147,6 +150,11 @@ public final class MainActivity extends Activity implements CaptureService.Liste
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
         root.addView(text("Whisper Live", 28, true));
+        updateButton = button("Sprawdź aktualizację");
+        root.addView(updateButton);
+        updater = new GithubUpdater(this, updateButton, this::isTranscribing);
+        updateButton.setOnClickListener(v -> updater.check(true));
+        root.addView(text("Wersja " + updater.installedVersion(), 12, false));
         TextView intro = text(
                 "Nagrywa dźwięk odtwarzany przez telefon i równolegle zapisuje transkrypcję TXT przez whisper.cpp.",
                 15, false);
@@ -351,6 +359,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         startForegroundService(request);
         statusLabel.setText("Uruchamianie transkrypcji: " + title);
         progress.setProgress(0);
+        timerLabel.setText("Prędkość: —  |  ETA: —");
         startButton.setEnabled(false);
         retranscribeButton.setEnabled(false);
         importAudioButton.setEnabled(false);
@@ -405,6 +414,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (updater != null && updater.onActivityResult(requestCode)) return;
         if (requestCode == PICK_MODEL && resultCode == RESULT_OK && data != null && data.getData() != null) {
             modelUri = data.getData();
             try {
@@ -517,8 +527,17 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             if (s.busy) importMode = true;
             if (importMode) {
                 statusLabel.setText(s.error.isEmpty() ? s.status : s.status + ": " + s.error);
-                timerLabel.setText("Audio: " + formatDuration(s.audioMs)
-                        + "   |   czas pracy: " + formatDuration(s.elapsedMs));
+                double average = s.elapsedMs > 0 ? (double) s.audioMs / s.elapsedMs : 0;
+                String total = s.totalAudioMs > 0 ? formatDuration(s.totalAudioMs) : "—";
+                String eta = s.progress == 100 ? "00:00" : "—";
+                if (s.busy && s.totalAudioMs > 0 && s.recentSpeed > 0) {
+                    eta = formatDuration((long) (Math.max(0L, s.totalAudioMs - s.audioMs) / s.recentSpeed));
+                }
+                timerLabel.setText("Audio: " + formatDuration(s.audioMs) + " / " + total
+                        + "  |  Czas pracy: " + formatDuration(s.elapsedMs)
+                        + "\nŚrednia: " + formatSpeed(average)
+                        + "  |  Chwilowa: " + formatSpeed(s.recentSpeed)
+                        + "\nDo końca (ETA): " + eta);
                 progress.setProgress(s.progress);
                 preview.setText(s.preview);
                 warningLabel.setText("");
@@ -544,6 +563,15 @@ public final class MainActivity extends Activity implements CaptureService.Liste
 
     private void updateModelLabel() {
         modelLabel.setText(modelUri == null ? "Nie wybrano modelu" : modelUri.getLastPathSegment());
+    }
+
+    private boolean isTranscribing() {
+        return (service != null && service.snapshot().busy)
+                || (fileService != null && fileService.snapshot().busy);
+    }
+
+    private static String formatSpeed(double speed) {
+        return speed > 0 ? String.format(Locale.forLanguageTag("pl-PL"), "%.2f× RT", speed) : "—";
     }
 
     private void updateIdleButtons() {

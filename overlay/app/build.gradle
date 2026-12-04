@@ -14,8 +14,8 @@ android {
     applicationId "pl.whisperlive"
     minSdkVersion 29
     targetSdkVersion 31
-    versionCode 3
-    versionName "1.1.0"
+    versionCode 4
+    versionName "1.2.0"
 
     externalNativeBuild {
       cmake {
@@ -64,5 +64,6 @@ android {
 }
 
 dependencies {
+  implementation 'androidx.core:core:1.13.1'
   testImplementation "junit:junit:4.13.2"
 }
