@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Each backend runs in its own non-exported process. Only the coordinator writes the report. */
 public abstract class BenchWorkerService extends Service {
     static final int RUN=1, HELLO=2, PROGRESS=3, DONE=4, STOP=5;
+    static native void configureNative(String logPath,String mode,boolean safe);
     static native long openModel(String path, boolean gpu, String nativeDir);
     static native String backends(long ptr);
     static native float[] mel(long ptr,float[] audio,int threads);
@@ -36,9 +37,14 @@ public abstract class BenchWorkerService extends Service {
         Message msg=Message.obtain(null,what);Bundle b=new Bundle();b.putString("text",text);b.putInt("pid",pid);b.putBoolean("success",success);msg.setData(b);
         try{reply.send(msg);}catch(RemoteException ignored){}
     }
+    private static void stage(File file,String message){
+        try(FileOutputStream out=new FileOutputStream(file,true)){out.write(("STAGE "+message+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));out.flush();}catch(IOException ignored){}
+    }
     private void run(Bundle job){
         String mode=mode();StringBuilder r=new StringBuilder();long ctx=0;PowerMeter meter=null;boolean success=false;
+        File diag=new File(job.getString("diag")); boolean safe=job.getBoolean("gpuSafe");
         try {
+            stage(diag,"worker "+mode+" pid="+android.os.Process.myPid()+" profile="+(safe?"SAFE":"DEFAULT"));
             int nt=job.getInt("threads"),count=job.getInt("samples");
             if(count<16000||count>180*16000)throw new IOException("Nieprawidłowa próbka PCM");
             float[] pcm=new float[count];
@@ -47,13 +53,18 @@ public abstract class BenchWorkerService extends Service {
             }
             String lib="whisper_"+(mode.equals("mtk")?"cpu":mode);
             System.setProperty("whisper.bench.library",lib);
+            stage(diag,"System.loadLibrary "+lib+" begin");
             System.loadLibrary(lib);
+            stage(diag,"System.loadLibrary "+lib+" OK");
+            configureNative(diag.getAbsolutePath(),mode,safe);
             boolean gpu=mode.equals("vulkan")||mode.equals("opencl");
             send(PROGRESS,"Ładowanie modelu",0,false);
             long init=SystemClock.elapsedRealtime();
             ctx=openModel(job.getString("model"),gpu,getApplicationInfo().nativeLibraryDir);
             if(ctx==0)throw new IOException("Nie można załadować modelu/backendu");
+            stage(diag,"openModel OK");
             String actual=backends(ctx);
+            stage(diag,"backends "+actual);
             r.append("Backendy: ").append(actual).append("\n").append(WhisperLib.getSystemInfo()).append("\nInit GGML: ").append(SystemClock.elapsedRealtime()-init).append(" ms\n");
             String names=actual.toLowerCase(Locale.ROOT);
             if(gpu&&!names.matches(".*(vulkan|opencl|adreno|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");
@@ -70,7 +81,9 @@ public abstract class BenchWorkerService extends Service {
                 for(int pos=0,block=0;pos<count;pos+=30*16000,block++){
                     if(cancelled.get())throw new InterruptedException();
                     float[] clip=Arrays.copyOfRange(pcm,pos,Math.min(pos+30*16000,count));
+                    stage(diag,"whisper_full block "+(block+1)+"/"+blocks+" begin");
                     int rc=WhisperLib.fullTranscribe(ctx,nt,clip,"pl",0,clip.length);
+                    stage(diag,"whisper_full block "+(block+1)+" rc="+rc);
                     if(rc!=0||cancelled.get())throw new IOException("Przerwano lub błąd Whisper: "+rc);
                     for(int i=0;i<WhisperLib.getTextSegmentCount(ctx);i++){String t=WhisperLib.getTextSegment(ctx,i);if(t!=null)transcript.append(t);}
                     double done=Math.min(pos+30*16000,count)/16000.;
@@ -83,10 +96,12 @@ public abstract class BenchWorkerService extends Service {
                 r.append(meter.summary(audioSec)).append("\nTranskrypcja:\n").append(transcript);
             }
             success=true;
-        }catch(Throwable e){r.append("\nBŁĄD: ").append(e).append("\n");if(e.getCause()!=null)r.append(e.getCause()).append("\n");}
+        }catch(Throwable e){stage(diag,e.toString());r.append("\nBŁĄD: ").append(e).append("\n");if(e.getCause()!=null)r.append(e.getCause()).append("\n");}
         finally{
             if(meter!=null)meter.stop();
+            stage(diag,"freeContext begin");
             if(ctx!=0)WhisperLib.freeContext(ctx);
+            stage(diag,"freeContext done");
             send(DONE,r.toString(),android.os.Process.myPid(),success);
         }
     }

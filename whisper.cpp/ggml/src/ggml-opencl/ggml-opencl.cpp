@@ -209,21 +209,19 @@ static ggml_cl_version get_opencl_c_version(ggml_cl_version platform_version, cl
 
 #if CL_TARGET_OPENCL_VERSION >= 300
     if (platform_version.major >= 3) {
-        CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_OPENCL_C_ALL_VERSIONS, 0, nullptr, &param_size));
-        if (!param_size) {
-            return {};
+        param_size = 0;
+        cl_int rc = clGetDeviceInfo(device, CL_DEVICE_OPENCL_C_ALL_VERSIONS, 0, nullptr, &param_size);
+        if (rc == CL_SUCCESS && param_size >= sizeof(cl_name_version) && param_size % sizeof(cl_name_version) == 0 && param_size < 65536) {
+            unsigned versions_count = param_size / sizeof(cl_name_version);
+            std::unique_ptr<cl_name_version[]> versions(new cl_name_version[versions_count]);
+            rc = clGetDeviceInfo(device, CL_DEVICE_OPENCL_C_ALL_VERSIONS, param_size, versions.get(), nullptr);
+            if (rc == CL_SUCCESS) {
+                cl_version version_max = 0;
+                for (unsigned i = 0; i < versions_count; i++) version_max = std::max<cl_version>(versions[i].version, version_max);
+                if (version_max != 0) return { CL_VERSION_MAJOR(version_max), CL_VERSION_MINOR(version_max) };
+            }
         }
-
-        std::unique_ptr<cl_name_version[]> versions(new cl_name_version[param_size]);
-        CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_OPENCL_C_ALL_VERSIONS, param_size, versions.get(), nullptr));
-        unsigned versions_count = param_size / sizeof(cl_name_version);
-
-        cl_version version_max = 0;
-        for (unsigned i = 0; i < versions_count; i++) {
-            version_max = std::max<cl_version>(versions[i].version, version_max);
-        }
-
-        return { CL_VERSION_MAJOR(version_max), CL_VERSION_MINOR(version_max) };
+        GGML_LOG_WARN("ggml_opencl: CL_DEVICE_OPENCL_C_ALL_VERSIONS unavailable, trying CL_DEVICE_OPENCL_C_VERSION (rc=%d)\n", rc);
     }
 #else
     GGML_UNUSED(platform_version);
@@ -12046,7 +12044,8 @@ static ggml_backend_buffer_t ggml_backend_opencl_buffer_type_alloc_buffer(ggml_b
 
     cl_int err;
     cl_mem mem = clCreateBuffer(backend_ctx->context, CL_MEM_READ_WRITE, size, NULL, &err);
-#if GGML_OPENCL_TARGET_VERSION >= 300
+#if GGML_OPENCL_TARGET_VERSION >= 300 && !defined(__ANDROID__)
+    // Android vendor OpenCL libraries may lack this optional 3.0 symbol.
     // clCreateBufferWithProperties and cl_mem_properties are OpenCL 3.0. Drivers older than
     // that do not export the symbol, so a build targeting them fails to link. The large
     // buffer extension is only ever enabled on drivers that are well past 3.0, so this path
