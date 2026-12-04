@@ -16,7 +16,7 @@ jobs:
     env:
       WHISPER_CI_UNSIGNED: '1'
       WHISPER_BENCH: ${{ matrix.backend }}
-      BENCH_DEPS: ${{ runner.temp }}/bench-deps
+      BENCH_DEPS: /tmp/whisper-bench-deps
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +33,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y glslc spirv-headers
+          mkdir -p "$BENCH_DEPS"
           git clone --depth 1 --branch v1.4.328 https://github.com/KhronosGroup/Vulkan-Headers.git "$BENCH_DEPS/vulkan"
       - name: Build OpenCL link library (device driver used at runtime)
         if: matrix.backend == 'opencl'
