@@ -6160,6 +6160,7 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
         return dev_ctx->backend_ctx;
     }
 
+    GGML_LOG_INFO("ggml_opencl: initializing device context before buffer allocation\n");
     auto backend_ctx        = std::make_unique<ggml_backend_opencl_context>();
     backend_ctx->device     = dev_ctx->device;
     backend_ctx->gpu_family = GPU_FAMILY::UNKNOWN;
@@ -12037,6 +12038,7 @@ static ggml_backend_buffer_t ggml_backend_opencl_buffer_type_alloc_buffer(ggml_b
         backend_ctx->program_cache = cl_program_cache_init(backend_ctx->device);
         backend_ctx->program_cache_initialized = true;
     }
+    if (!backend_ctx->kernels_loaded) GGML_LOG_INFO("ggml_opencl: first buffer: compiling kernels\n");
     load_cl_kernels(backend_ctx);
 
     // clCreateBuffer returns -61 for size 0
@@ -12067,17 +12069,17 @@ static ggml_backend_buffer_t ggml_backend_opencl_buffer_type_alloc_buffer(ggml_b
 }
 
 static size_t ggml_backend_opencl_buffer_type_get_alignment(ggml_backend_buffer_type_t buffer_type) {
-    ggml_backend_opencl_device_context * dev_ctx = (ggml_backend_opencl_device_context *) buffer_type->device->context;
-    return dev_ctx->backend_ctx->alignment;
+    // Whisper allocates model buffers before calling device_init. Alignment is
+    // queried by the GGML allocator before alloc_buffer, so initialize here.
+    auto * backend_ctx = ggml_cl_init(buffer_type->device);
+    GGML_ASSERT(backend_ctx);
+    return backend_ctx->alignment;
 }
 
 static size_t ggml_backend_opencl_buffer_type_get_max_size(ggml_backend_buffer_type_t buffer_type) {
-    static size_t max_size = -1;
-    if (max_size == (size_t)-1) {
-        ggml_backend_opencl_device_context * dev_ctx = (ggml_backend_opencl_device_context *) buffer_type->device->context;
-        max_size = dev_ctx->backend_ctx->max_alloc_size;
-    }
-    return max_size;
+    auto * backend_ctx = ggml_cl_init(buffer_type->device);
+    GGML_ASSERT(backend_ctx);
+    return backend_ctx->max_alloc_size;
 }
 
 static bool ggml_backend_opencl_buffer_type_supports_backend(ggml_backend_buffer_type_t buft, ggml_backend_t backend) {
@@ -12097,8 +12099,9 @@ static size_t ggml_backend_opencl_buffer_type_get_alloc_size(ggml_backend_buffer
     // subbuffer would overlap the next tensor in the pool. Reserve the worst-case
     // carve slack: at most 5 components (q5_K), i.e. 4 aligned gaps.
     if (ggml_is_quantized(tensor->type)) {
-        ggml_backend_opencl_device_context * dev_ctx = (ggml_backend_opencl_device_context *) buft->device->context;
-        size += 4 * dev_ctx->backend_ctx->alignment;
+        auto * backend_ctx = ggml_cl_init(buft->device);
+        GGML_ASSERT(backend_ctx);
+        size += 4 * backend_ctx->alignment;
     }
 #endif // GGML_OPENCL_SOA_Q
     return size;

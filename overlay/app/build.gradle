@@ -23,8 +23,8 @@ android {
     buildConfigField "String", "BENCH", "\""+bench+"\""
     minSdkVersion 29
     targetSdkVersion 31
-    versionCode 9
-    versionName "0.2.3-bench"
+    versionCode 10
+    versionName "0.2.4-bench"
 
     if (bench != 'all') externalNativeBuild {
       cmake {

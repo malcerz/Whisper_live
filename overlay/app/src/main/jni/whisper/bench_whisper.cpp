@@ -32,8 +32,9 @@ extern "C" JNIEXPORT void JNICALL Java_pl_whisperlive_BenchWorkerService_configu
     }
     whisper_log_set(bench_native_log, nullptr);
     ggml_log_set(bench_native_log, nullptr);
+    if (mode && (std::string(mode) == "vulkan" || std::string(mode) == "opencl")) setenv("WHISPER_BENCH_TRACE_GPU", "1", 1);
     if (mode && std::string(mode) == "vulkan" && safe) {
-        const char * flags[] = {"GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2", "GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "GGML_VK_DISABLE_ASYNC", "GGML_VK_SERIALIZE_SUBMISSIONS", "GGML_VK_DISABLE_FUSION", "GGML_VK_DISABLE_GRAPH_OPTIMIZE", "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM"};
+        const char * flags[] = {"GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2", "GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "GGML_VK_DISABLE_ASYNC", "GGML_VK_SERIALIZE_SUBMISSIONS", "GGML_VK_DISABLE_FUSION", "GGML_VK_DISABLE_GRAPH_OPTIMIZE", "GGML_VK_DISABLE_F16", "GGML_VK_DISABLE_MMVQ"};
         for (auto * key : flags) { setenv(key, "1", 1); if (bench_log_file) fprintf(bench_log_file, "profile %s=1\n", key); }
     }
     if (mode && std::string(mode) == "opencl" && safe) {

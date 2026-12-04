@@ -160,7 +160,17 @@ public final class BenchmarkActivity extends Activity {
             android.app.ActivityManager am=getSystemService(android.app.ActivityManager.class);
             for(android.app.ApplicationExitInfo info:am.getHistoricalProcessExitReasons(getPackageName(),workerPid,3)){
                 if(info.getTimestamp()+2000<workerStartedAt)continue;
-                out.append("\nAndroid exit: pid=").append(info.getPid()).append(" reason=").append(info.getReason()).append(" status=").append(info.getStatus()).append(" description=").append(info.getDescription()).append("\n");break;
+                out.append("\nAndroid exit: pid=").append(info.getPid()).append(" reason=").append(info.getReason()).append(" status=").append(info.getStatus()).append(" description=").append(info.getDescription()).append("\n");
+                if(Build.VERSION.SDK_INT>=31&&info.getReason()==android.app.ApplicationExitInfo.REASON_CRASH_NATIVE){
+                    try(InputStream trace=info.getTraceInputStream()){
+                        if(trace!=null){ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] part=new byte[4096];int k;boolean truncated=false;while((k=trace.read(part))!=-1){if(bytes.size()+k>256*1024){truncated=true;break;}bytes.write(part,0,k);}
+                            byte[] raw=bytes.toByteArray();out.append("Native tombstone bytes: ").append(raw.length).append(truncated?" (truncated)":"").append("\n");
+                            // Extract readable paths / symbols from the binary tombstone for quick diagnosis.
+                            StringBuilder ascii=new StringBuilder();int count=0;for(byte b:raw){int v=b&255;if(v>=32&&v<=126){if(ascii.length()<512)ascii.append((char)v);}else{if(ascii.length()>=6&&count<100){String str=ascii.toString();if(str.contains(".so")||str.contains("ggml")||str.contains("whisper")||str.contains("SIG")||str.contains("fault")||str.contains("Adreno")){out.append("trace: ").append(str).append("\n");count++;}}ascii.setLength(0);}}
+                            if(!truncated&&raw.length>0)out.append("Native tombstone base64: ").append(android.util.Base64.encodeToString(raw,android.util.Base64.NO_WRAP)).append("\n");
+                        }else out.append("Native tombstone not available\n");
+                    }catch(Exception e){out.append("Native tombstone unavailable: ").append(e).append("\n");}
+                }break;
             }
         }catch(Throwable e){out.append("\nExit info niedostępne: ").append(e);}}
         return out.toString();

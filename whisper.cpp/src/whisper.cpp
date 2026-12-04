@@ -1857,6 +1857,7 @@ static bool whisper_model_load(struct whisper_model_loader * loader, whisper_con
     for (auto & p : ctx_map) {
         ggml_backend_buffer_type_t buft = p.first;
         ggml_context * ctx = p.second;
+        WHISPER_LOG_INFO("%s: allocating weights on %s\n", __func__, ggml_backend_buft_name(buft));
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
         if (buf) {
             model.buffers.emplace_back(buf);
@@ -2398,6 +2399,8 @@ static bool whisper_encode_internal(
                    void * abort_callback_data) {
     const int64_t t_start_us = ggml_time_us();
 
+    const bool trace_gpu = std::getenv("WHISPER_BENCH_TRACE_GPU") != nullptr;
+    if (trace_gpu) WHISPER_LOG_INFO("BENCH GPU: conv begin\n");
     // conv
     {
         auto & sched = wstate.sched_conv.sched;
@@ -2466,6 +2469,7 @@ static bool whisper_encode_internal(
         }
     }
 
+    if (trace_gpu) WHISPER_LOG_INFO("BENCH GPU: conv OK; encoder begin\n");
     // encoder
     if (!whisper_encode_external(wstate)) {
         auto & sched = wstate.sched_encode.sched;
@@ -2482,6 +2486,7 @@ static bool whisper_encode_internal(
         }
     }
 
+    if (trace_gpu) WHISPER_LOG_INFO("BENCH GPU: encoder OK; cross begin\n");
     // cross
     if (!whisper_cross_external(wstate)) {
         auto & sched = wstate.sched_cross.sched;
@@ -2498,6 +2503,7 @@ static bool whisper_encode_internal(
         }
     }
 
+    if (trace_gpu) WHISPER_LOG_INFO("BENCH GPU: cross OK\n");
     wstate.t_encode_us += ggml_time_us() - t_start_us;
     wstate.n_encode++;
 
@@ -2929,6 +2935,8 @@ static bool whisper_decode_internal(
         //printf("n_tokens = %5d, kv_self.head = %5d, kv_self.n = %5d, seq_id = %5d\n", batch.n_tokens, kv_self.head, kv_self.n, batch.seq_id[0][0]);
     }
 
+    const bool trace_gpu = std::getenv("WHISPER_BENCH_TRACE_GPU") != nullptr;
+    if (trace_gpu) WHISPER_LOG_INFO("BENCH GPU: decoder begin (%d tokens)\n", n_tokens);
     // decoder
     {
         auto & sched = wstate.sched_decode.sched;
@@ -6921,6 +6929,8 @@ int whisper_full_with_state(
     struct whisper_full_params   params,
                    const float * samples,
                            int   n_samples) {
+    const bool trace_gpu = std::getenv("WHISPER_BENCH_TRACE_GPU") != nullptr;
+    if (trace_gpu) WHISPER_LOG_INFO("BENCH GPU: whisper_full enter, samples=%d\n", n_samples);
     // clear old results
     auto & result_all = state->result_all;
 
@@ -6934,6 +6944,7 @@ int whisper_full_with_state(
         }
     }
 
+    if (trace_gpu) WHISPER_LOG_INFO("BENCH GPU: mel OK\n");
     // auto-detect language if not specified
     if (params.language == nullptr || strlen(params.language) == 0 || strcmp(params.language, "auto") == 0 || params.detect_language) {
         std::vector<float> probs(whisper_lang_max_id() + 1, 0.0f);
