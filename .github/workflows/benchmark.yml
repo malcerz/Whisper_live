@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [cpu, cpuopt, snapcpu, vulkan, opencl]
+        backend: [cpu, cpuopt, snapcpu, vulkan, opencl, hexagon]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -54,6 +54,32 @@ jobs:
           cmake -S "$BENCH_DEPS/cl-loader" -B "$BENCH_DEPS/cl-build" -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/25.2.9519653/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DOPENCL_ICD_LOADER_HEADERS_DIR="$BENCH_DEPS/opencl/include" -DCMAKE_INSTALL_PREFIX="$BENCH_DEPS/opencl" -DCMAKE_INSTALL_LIBDIR=lib -DOPENCL_ICD_LOADER_BUILD_TESTING=OFF
           cmake --build "$BENCH_DEPS/cl-build" -j 4
           cmake --install "$BENCH_DEPS/cl-build"
+      - name: Provision Hexagon SDK and compiler
+        if: matrix.backend == 'hexagon'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          docker pull ghcr.io/snapdragon-toolchain/arm64-android:v0.8
+          cid=$(docker create ghcr.io/snapdragon-toolchain/arm64-android:v0.8)
+          sudo mkdir -p /opt/hexagon
+          sudo docker cp "$cid:/opt/hexagon/." /opt/hexagon/
+          docker rm "$cid"
+          sdk=/opt/hexagon/6.7.0.0
+          tool="$sdk/tools/HEXAGON_Tools/21.0.04"
+          test -d "$sdk/incs"
+          test -x "$tool/Tools/bin/hexagon-clang"
+          echo "HEXAGON_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "HEXAGON_TOOLS_ROOT=$tool" >> "$GITHUB_ENV"
+          sudo python3 - "$sdk/build/cmake/hexagon_fun.cmake" <<'PY'
+          import pathlib, re, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          s, n = re.subn(r'(?im)^(\s*string\s*\(\s*FIND\b[^\n]*)', lambda m: re.sub(r'(?<!["\w])(\$\{[^}]+\})(?=\s|\))', lambda t: '"' + t[1] + '"', m[1]), s)
+          print("SDK FIND calls inspected:", n)
+          p.write_text(s)
+          PY
+          cmake --version
+          ninja --version
       - name: Apply benchmark overlay
         run: |
           set -euxo pipefail
@@ -64,9 +90,33 @@ jobs:
           cp root-patches/gradle-wrapper.properties "$project/gradle/wrapper/"
           chmod +x "$project/gradlew"
       - name: Compile
+        if: matrix.backend != 'hexagon'
         working-directory: whisper.cpp/examples/whisper.android.java
         run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
+      - name: Compile Hexagon host JNI and DSP libraries
+        if: matrix.backend == 'hexagon'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          project=whisper.cpp/examples/whisper.android.java
+          build="$RUNNER_TEMP/whisper-hexagon"
+          cmake -S "$project/app/src/main/jni/whisper" -B "$build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/25.2.9519653/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release -DWHISPER_BENCH=hexagon \
+            -DHEXAGON_SDK_ROOT="$HEXAGON_SDK_ROOT" -DHEXAGON_TOOLS_ROOT="$HEXAGON_TOOLS_ROOT"
+          cmake --build "$build" --target whisper htp-v79 htp-v81 --parallel 3
+          mkdir -p native
+          cp "$build/libwhisper.so" native/libwhisper_hexagon.so
+          for arch in v79 v81; do
+            skel=$(find "$build" -type f -name "libggml-htp-$arch.so" -print -quit)
+            test -n "$skel"
+            cp "$skel" "native/libggml-htp-$arch.so"
+          done
+          file native/*.so
+          "$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d native/libwhisper_hexagon.so
       - name: Extract native backend from intermediate APK
+        if: matrix.backend != 'hexagon'
         shell: bash
         run: |
           set -euo pipefail
@@ -119,10 +169,16 @@ jobs:
           dest="$project/app/src/unified/jniLibs/arm64-v8a"
           mkdir -p "$dest"
           test -s native-parts/native-cpu/libwhisper_cpu.so
+          test -s native-parts/native-hexagon/libwhisper_hexagon.so
+          test -s native-parts/native-hexagon/libggml-htp-v79.so
+          test -s native-parts/native-hexagon/libggml-htp-v81.so
+          mkdir -p "$project/app/src/main/assets/hexagon"
           for part in native-parts/native-*; do
             for lib in "$part"/*.so; do
               filename=$(basename "$lib")
-              if [[ -e "$dest/$filename" ]]; then cmp "$lib" "$dest/$filename"; else cp "$lib" "$dest/$filename"; fi
+              if [[ "$filename" == libggml-htp-*.so ]]; then
+                cp "$lib" "$project/app/src/main/assets/hexagon/$filename"
+              elif [[ -e "$dest/$filename" ]]; then cmp "$lib" "$dest/$filename"; else cp "$lib" "$dest/$filename"; fi
             done
           done
           ls -l "$dest"
@@ -135,6 +191,9 @@ jobs:
           cp whisper.cpp/examples/whisper.android.java/app/build/outputs/apk/release/app-release-unsigned.apk unsigned/
           unzip -Z1 unsigned/app-release-unsigned.apk | grep -E 'lib/arm64-v8a/libwhisper_.*\.so$'
           unzip -Z1 unsigned/app-release-unsigned.apk | grep -Fx 'lib/arm64-v8a/libwhisper_cpu.so'
+          unzip -Z1 unsigned/app-release-unsigned.apk | grep -Fx 'lib/arm64-v8a/libwhisper_hexagon.so'
+          unzip -Z1 unsigned/app-release-unsigned.apk | grep -Fx 'assets/hexagon/libggml-htp-v79.so'
+          unzip -Z1 unsigned/app-release-unsigned.apk | grep -Fx 'assets/hexagon/libggml-htp-v81.so'
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-unified

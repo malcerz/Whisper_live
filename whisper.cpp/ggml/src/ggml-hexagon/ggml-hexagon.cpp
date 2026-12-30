@@ -78,6 +78,9 @@ struct ggml_hexagon_device_config {
 
 static ggml_hexagon_device_config opt_device_configs[GGML_HEXAGON_MAX_SESSIONS];
 
+static std::atomic<uint64_t> whisper_bench_htp_ops{0};
+extern "C" uint64_t whisper_bench_htp_completed_ops(void) { return whisper_bench_htp_ops.load(std::memory_order_relaxed); }
+
 static int    opt_arch    = 0; // autodetect
 static size_t opt_ndev    = 1;
 static size_t opt_nhvx    = 0; // use all
@@ -2682,6 +2685,7 @@ struct ggml_hexagon_opqueue {
         uint8_t * p_ptr = m_ptr + (b_size + t_size + o_size);
 
         if (rsp.n_ops > 0) {
+            if (rsp.status == HTP_STATUS_OK) whisper_bench_htp_ops.fetch_add(rsp.n_ops, std::memory_order_relaxed);
             auto & ops = op_cache[rsp.id];
             GGML_ASSERT(rsp.n_ops <= ops.size());
 

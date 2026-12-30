@@ -14,12 +14,14 @@ public abstract class BenchWorkerService extends Service {
     static native void configureNative(String logPath,String mode,boolean safe,boolean cpuDecoder,boolean vkFp32);
     static native long openModel(String path, boolean gpu, String nativeDir);
     static native String backends(long ptr);
+    static native long htpCompletedOps();
     static native float[] mel(long ptr,float[] audio,int threads);
     public static final class Cpu extends BenchWorkerService {String mode(){return "cpu";}}
     public static final class Cpuopt extends BenchWorkerService {String mode(){return "cpuopt";}}
     public static final class Snapcpu extends BenchWorkerService {String mode(){return "snapcpu";}}
     public static final class Vulkan extends BenchWorkerService {String mode(){return "vulkan";}}
     public static final class Opencl extends BenchWorkerService {String mode(){return "opencl";}}
+    public static final class Hexagon extends BenchWorkerService {String mode(){return "hexagon";}}
     public static final class Mtk extends BenchWorkerService {String mode(){return "mtk";}}
     abstract String mode();
     private final AtomicBoolean cancelled=new AtomicBoolean();
@@ -40,6 +42,19 @@ public abstract class BenchWorkerService extends Service {
     private static void stage(File file,String message){
         try(FileOutputStream out=new FileOutputStream(file,true)){out.write(("STAGE "+message+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));out.flush();}catch(IOException ignored){}
     }
+    private String installHtpSkels() throws IOException {
+        File dir=new File(getFilesDir(),"htp-skels");
+        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Nie można utworzyć katalogu HTP");
+        for(String arch:new String[]{"v79","v81"}){
+            String name="libggml-htp-"+arch+".so";File dst=new File(dir,name);
+            File tmp=new File(dir,name+".tmp");
+            try(InputStream in=getAssets().open("hexagon/"+name);OutputStream out=new FileOutputStream(tmp)){
+                byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);
+            }
+            if(!tmp.renameTo(dst))throw new IOException("Nie można zapisać skel "+name);
+        }
+        return dir.getAbsolutePath()+";"+getApplicationInfo().nativeLibraryDir;
+    }
     private void run(Bundle job){
         String mode=mode();StringBuilder r=new StringBuilder();long ctx=0;PowerMeter meter=null;boolean success=false;
         File diag=new File(job.getString("diag")); boolean safe=job.getBoolean("gpuSafe"); boolean cpuDecoder=mode.equals("vulkan")&&job.getBoolean("vkCpuDecoder");
@@ -57,10 +72,13 @@ public abstract class BenchWorkerService extends Service {
             System.loadLibrary(lib);
             stage(diag,"System.loadLibrary "+lib+" OK");
             configureNative(diag.getAbsolutePath(),mode,safe,cpuDecoder,job.getBoolean("vkFp32"));
-            boolean gpu=mode.equals("vulkan")||mode.equals("opencl");
+            boolean hex=mode.equals("hexagon");
+            boolean gpu=mode.equals("vulkan")||mode.equals("opencl")||hex;
+            String nativePath=hex?installHtpSkels():getApplicationInfo().nativeLibraryDir;
+            if(hex)stage(diag,"ADSP_LIBRARY_PATH="+nativePath);
             send(PROGRESS,mode.equals("opencl")?"Inicjalizacja OpenCL / kompilacja kerneli (pierwszy start może być długi)":"Ładowanie modelu",0,false);
             long init=SystemClock.elapsedRealtime();
-            ctx=openModel(job.getString("model"),gpu,getApplicationInfo().nativeLibraryDir);
+            ctx=openModel(job.getString("model"),gpu,nativePath);
             if(ctx==0)throw new IOException("Nie można załadować modelu/backendu");
             stage(diag,"openModel OK");
             String actual=backends(ctx);
@@ -68,7 +86,9 @@ public abstract class BenchWorkerService extends Service {
             r.append("Profil: ").append(safe?(mode.equals("vulkan")?(job.getBoolean("vkFp32")?"SAFE FP32":"SAFE FP16"):"SAFE"):"STANDARD").append("\n").append("Backendy: ").append(actual).append("\n").append(WhisperLib.getSystemInfo()).append("\nInit GGML: ").append(SystemClock.elapsedRealtime()-init).append(" ms\n");
             if(cpuDecoder)r.append("TRYB VULKAN HYBRID: enkoder GPU, dekoder CPU; cross-attention może wykorzystywać oba backendy. Nie jest to pełny Vulkan.\n");
             String names=actual.toLowerCase(Locale.ROOT);
-            if(gpu&&!names.matches(".*(vulkan|opencl|adreno|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");
+            if(hex&&!names.matches(".*htp[0-9]+.*"))throw new IOException("Brak HTP — NPU niedostępne, CPU fallback odrzucony");
+            if(gpu&&!hex&&!names.matches(".*(vulkan|opencl|adreno|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");
+            if(hex)r.append("Qualcomm Hexagon HTP: pełna transkrypcja z CPU fallback dla nieobsługiwanych operacji.\n");
             if(gpu)r.append("Backend hybrydowy; część operacji może pozostać na CPU. Samo zainicjalizowanie nie dowodzi pełnego offloadu.\n");
             if(mode.equals("mtk")){
                 float[] features=mel(ctx,Arrays.copyOf(pcm,30*16000),nt);
@@ -76,6 +96,7 @@ public abstract class BenchWorkerService extends Service {
                 Class<?> npu=Class.forName("pl.whisperlive.NpuEncoder");
                 r.append((String)npu.getMethod("run",android.content.Context.class,String.class,float[].class,AtomicBoolean.class).invoke(null,this,job.getString("npu"),features,cancelled));
             }else{
+                long htpBefore=hex?htpCompletedOps():0;
                 meter=new PowerMeter(this);meter.start();
                 long begin=SystemClock.elapsedRealtime(),cpu=android.os.Process.getElapsedCpuTime();WhisperLib.setAbortRequested(false);
                 int blocks=(count+30*16000-1)/(30*16000);StringBuilder transcript=new StringBuilder();
@@ -94,7 +115,9 @@ public abstract class BenchWorkerService extends Service {
                 long cpuMs=android.os.Process.getElapsedCpuTime()-cpu;
                 meter.stop();double audioSec=count/16000.;
                 r.append(String.format(Locale.ROOT,"Audio: %.2f s\nCzas inferencji: %.3f s\nPrędkość: %.3fx RT\nCPU procesu: %.3f s\nZnaki: %d\n",audioSec,seconds,audioSec/Math.max(.001,seconds),cpuMs/1000.,transcript.length()));
-                r.append(meter.summary(audioSec)).append("\nTranskrypcja:\n").append(transcript);
+                r.append(meter.summary(audioSec));
+                if(hex){long done=htpCompletedOps()-htpBefore;r.append("\nHTP: operacje potwierdzone przez DSP podczas inferencji: ").append(done).append("\n");if(done<=0)throw new IOException("Brak potwierdzenia wykonania operacji NPU — wynik odrzucony");}
+                r.append("\nTranskrypcja:\n").append(transcript);
             }
             success=true;
         }catch(Throwable e){stage(diag,e.toString());r.append("\nBŁĄD: ").append(e).append("\n");if(e.getCause()!=null)r.append(e.getCause()).append("\n");}

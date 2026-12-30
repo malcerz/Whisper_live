@@ -6,6 +6,16 @@
 #include <exception>
 #include <unistd.h>
 #include <fcntl.h>
+#ifdef WHISPER_BENCH_HEXAGON
+extern "C" uint64_t whisper_bench_htp_completed_ops(void);
+#endif
+extern "C" JNIEXPORT jlong JNICALL Java_pl_whisperlive_BenchWorkerService_htpCompletedOps(JNIEnv *, jclass) {
+#ifdef WHISPER_BENCH_HEXAGON
+    return static_cast<jlong>(whisper_bench_htp_completed_ops());
+#else
+    return 0;
+#endif
+}
 
 // A separate file per worker: survives SIGABRT/SIGSEGV or exit(1).
 static FILE * bench_log_file = nullptr;
@@ -33,6 +43,12 @@ extern "C" JNIEXPORT void JNICALL Java_pl_whisperlive_BenchWorkerService_configu
     whisper_log_set(bench_native_log, nullptr);
     ggml_log_set(bench_native_log, nullptr);
     if (mode && (std::string(mode) == "vulkan" || std::string(mode) == "opencl")) setenv("WHISPER_BENCH_TRACE_GPU", "1", 1);
+    if (mode && std::string(mode) == "hexagon") {
+        setenv("GGML_HEXAGON_DEVICES", "HTP0", 1);
+        setenv("GGML_HEXAGON_VERBOSE", "1", 1);
+        setenv("WHISPER_BENCH_TRACE_GPU", "1", 1);
+        if (bench_log_file) fputs("profile Hexagon: HTP0, auto DSP arch, HMX default\n", bench_log_file);
+    }
     if (mode && std::string(mode) == "vulkan" && cpuDecoder) {
         setenv("WHISPER_BENCH_CPU_DECODER", "1", 1);
         if (bench_log_file) fputs("profile Vulkan HYBRID: encoder GPU; decoder weights/KV/scheduler CPU\n", bench_log_file);

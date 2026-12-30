@@ -76,8 +76,10 @@ function(build_htp_skel V)
     set(HTP_SKELS ${HTP_SKELS} PARENT_SCOPE)
 endfunction()
 
-build_htp_skel(v73)
-build_htp_skel(v75)
+if (NOT GGML_HEXAGON_BENCH_SM8845)
+    build_htp_skel(v73)
+    build_htp_skel(v75)
+endif()
 build_htp_skel(v79)
 build_htp_skel(v81)
 

@@ -12,8 +12,8 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class BenchmarkActivity extends Activity {
-    private static final String[] MODES={"cpu","cpuopt","snapcpu","vulkan","opencl","mtk"};
-    private static final Class<?>[] SERVICES={BenchWorkerService.Cpu.class,BenchWorkerService.Cpuopt.class,BenchWorkerService.Snapcpu.class,BenchWorkerService.Vulkan.class,BenchWorkerService.Opencl.class,BenchWorkerService.Mtk.class};
+    private static final String[] MODES={"cpu","cpuopt","snapcpu","vulkan","opencl","mtk","hexagon"};
+    private static final Class<?>[] SERVICES={BenchWorkerService.Cpu.class,BenchWorkerService.Cpuopt.class,BenchWorkerService.Snapcpu.class,BenchWorkerService.Vulkan.class,BenchWorkerService.Opencl.class,BenchWorkerService.Mtk.class,BenchWorkerService.Hexagon.class};
     private static final String PREFS="benchmark_settings";
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final AtomicBoolean cancelled=new AtomicBoolean();
@@ -54,7 +54,7 @@ public final class BenchmarkActivity extends Activity {
         threads=spinner(l,"Wątki CPU",new String[]{"1","2","4","6","8"},3);
         duration=spinner(l,"Długość próbki audio [s]",new String[]{"30","60","120","180"},2);
         cooldown=spinner(l,"Przerwa między testami [s]",new String[]{"0","15","30","60"},1);
-        for(int i=0;i<MODES.length;i++){CheckBox box=new CheckBox(this);box.setText(MODES[i]+(i==5?" — tylko enkoder NPU":""));box.setChecked(true);l.addView(box);enabled[i]=box;}
+        for(int i=0;i<MODES.length;i++){CheckBox box=new CheckBox(this);box.setText(MODES[i]+(i==5?" — tylko enkoder NPU":i==6?" — Qualcomm NPU HTP (SM8845/SM8850, eksperymentalny)":""));box.setChecked(i!=6||isHexagonTarget());l.addView(box);enabled[i]=box;}
         vkProfile=spinner(l,"Profil Vulkan",new String[]{"STANDARD (FP16, optymalizacje)","SAFE FP16 (pozostałe ograniczenia)","SAFE FP32 (jak 0.2.5)"},0);
         clSafe=new CheckBox(this);clSafe.setText("OpenCL: profil zgodności SAFE");clSafe.setChecked(false);l.addView(clSafe);
         vkCpuDecoder=new CheckBox(this);vkCpuDecoder.setText("Vulkan hybrydowy: enkoder GPU, dekoder CPU");vkCpuDecoder.setChecked(!isMtk());l.addView(vkCpuDecoder);
@@ -81,7 +81,7 @@ public final class BenchmarkActivity extends Activity {
     }
     private void toast(String t){Toast.makeText(this,t,Toast.LENGTH_LONG).show();}
     private Uri restored(SharedPreferences p,String key){String s=p.getString(key,"");if(s.isEmpty())return null;Uri u=Uri.parse(s);for(UriPermission g:getContentResolver().getPersistedUriPermissions())if(g.isReadPermission()&&u.equals(g.getUri()))return u;return null;}
-    private void restore(){SharedPreferences p=getSharedPreferences(PREFS,MODE_PRIVATE);model=restored(p,"model");audio=restored(p,"audio");npu=restored(p,"npu");threads.setSelection(Math.max(0,Math.min(4,p.getInt("threads",3))));duration.setSelection(Math.max(0,Math.min(3,p.getInt("duration",2))));cooldown.setSelection(Math.max(0,Math.min(3,p.getInt("cooldown",1))));vkProfile.setSelection(Math.max(0,Math.min(2,p.getInt("vkProfile",0))));clSafe.setChecked(p.getBoolean("clSafe",false));vkCpuDecoder.setChecked(p.getBoolean("vkCpuDecoder",!isMtk()));for(int i=0;i<MODES.length;i++)enabled[i].setChecked(p.getBoolean(MODES[i],true));}
+    private void restore(){SharedPreferences p=getSharedPreferences(PREFS,MODE_PRIVATE);model=restored(p,"model");audio=restored(p,"audio");npu=restored(p,"npu");threads.setSelection(Math.max(0,Math.min(4,p.getInt("threads",3))));duration.setSelection(Math.max(0,Math.min(3,p.getInt("duration",2))));cooldown.setSelection(Math.max(0,Math.min(3,p.getInt("cooldown",1))));vkProfile.setSelection(Math.max(0,Math.min(2,p.getInt("vkProfile",0))));clSafe.setChecked(p.getBoolean("clSafe",false));vkCpuDecoder.setChecked(p.getBoolean("vkCpuDecoder",!isMtk()));for(int i=0;i<MODES.length;i++)enabled[i].setChecked(p.getBoolean(MODES[i],i!=6||isHexagonTarget()));}
     private void persist(){SharedPreferences.Editor e=getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("model",model==null?"":model.toString()).putString("audio",audio==null?"":audio.toString()).putString("npu",npu==null?"":npu.toString()).putInt("threads",threads.getSelectedItemPosition()).putInt("duration",duration.getSelectedItemPosition()).putInt("cooldown",cooldown.getSelectedItemPosition()).putInt("vkProfile",vkProfile.getSelectedItemPosition()).putBoolean("clSafe",clSafe.isChecked()).putBoolean("vkCpuDecoder",vkCpuDecoder.isChecked());for(int i=0;i<MODES.length;i++)e.putBoolean(MODES[i],enabled[i].isChecked());e.apply();}
     @Override protected void onPause(){persist();super.onPause();}
     private String name(Uri u){return u==null?"—":u.getLastPathSegment();}
@@ -95,10 +95,10 @@ public final class BenchmarkActivity extends Activity {
         running=true;preparing=true;cancelled.set(false);index=-1;passed=failed=skipped=unverified=0;cpuReference=null;cpuReferenceMode=null;report.setLength(0);nt=value(threads);int sec=value(duration);cooldownMs=1000*value(cooldown);
         progress="Przygotowanie wspólnej próbki audio i modelu";refresh();
         log("Whisper Benchmark "+updater.installedVersion()+"\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+soc()+"\nModel: "+name(model)+"\nAudio: "+name(audio)+"\nNPU: "+name(npu)+"\nWątki: "+nt+" | Limit: "+sec+" s | Przerwa: "+cooldownMs/1000+" s\nData: "+new Date()+"\n");
-        if(selected[3]||selected[4]) {
+        if(selected[3]||selected[4]||selected[6]) {
             boolean hasCpu=false;for(int i=0;i<3;i++)if(selected[i]&&skipReason(i)==null)hasCpu=true;
             if(!hasCpu){int ref=cpuFeature("i8mm")&&cpuFeature("asimddp")?2:cpuFeature("asimddp")?1:0;for(int i=ref;i>=0;i--){selected[i]=true;if(skipReason(i)==null){log("Automatyczna referencja CPU: "+MODES[i]+"\n");break;}selected[i]=false;}}
-            log("Walidacja GPU: porównanie słów z referencją CPU; próg rozbieżności 35%. To nie jest pomiar WER względem ręcznej transkrypcji.\n");
+            log("Walidacja GPU/NPU: porównanie słów z referencją CPU; próg rozbieżności 35%. To nie jest pomiar WER względem ręcznej transkrypcji.\n");
         }
         log("Vulkan: "+vkProfile.getSelectedItem()+" | hybryda: "+vkCpuDecoder.isChecked()+" | OpenCL: "+(clSafe.isChecked()?"SAFE":"STANDARD")+"\n");
         work=new File(getCacheDir(),"suite-"+SystemClock.elapsedRealtime());
@@ -116,12 +116,14 @@ public final class BenchmarkActivity extends Activity {
         },"prepare-suite").start();
     }
     private static String soc(){return Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:Build.HARDWARE;}
+    private boolean isHexagonTarget(){String s=soc().toUpperCase(Locale.ROOT);return s.contains("SM8845")||s.contains("SM8850");}
     private boolean isMtk(){String s=(soc()+" "+Build.HARDWARE+" "+Build.MODEL+" "+Build.MANUFACTURER).toLowerCase(Locale.ROOT);return s.contains("mt6878")||s.contains("dimensity")||s.contains("mediatek")||s.contains("g86");}
     private boolean cpuFeature(String flag){try(BufferedReader r=new BufferedReader(new FileReader("/proc/cpuinfo"))){String line;while((line=r.readLine())!=null)if(line.toLowerCase(Locale.ROOT).startsWith("features")&&Arrays.asList(line.trim().split("\\s+")).contains(flag))return true;}catch(IOException ignored){}return false;}
     private String skipReason(int i){
         if(!selected[i])return "wyłączony przez użytkownika";
         if(i==1&&!cpuFeature("asimddp"))return "brak potwierdzonego ARM DotProd";
         if(i==2&&(!cpuFeature("i8mm")||!cpuFeature("asimddp")))return "brak potwierdzonego I8MM/DotProd";
+        if(i==6&&!isHexagonTarget())return "HTP w tej wersji przeznaczony dla SM8845/SM8850 (v79/v81)";
         if(i==5&&(!isMtk()||npu==null))return !isMtk()?"model NPU MT6878 tylko dla MediaTek":"nie wybrano modelu MT6878";
         File lib=new File(getApplicationInfo().nativeLibraryDir,"libwhisper_"+(i==5?"cpu":MODES[i])+".so");if(!lib.isFile())return "backend nie został skompilowany do tego APK";
         return null;
@@ -151,7 +153,7 @@ public final class BenchmarkActivity extends Activity {
         };
         try{if(!bindService(new Intent(this,SERVICES[index]),connection,Context.BIND_AUTO_CREATE)){complete(false,"Nie można uruchomić procesu");return;}}catch(Exception e){complete(false,e.toString());return;}
         timeout=()->{if(token==generation&&running)complete(false,"Timeout backendu (15 min).");};handler.postDelayed(timeout,15*60_000L);
-        if(index==3||index==4){diagPoll=new Runnable(){public void run(){if(token!=generation||!running)return;File f=new File(work,MODES[index]+".native.log");if(f.isFile())try(RandomAccessFile in=new RandomAccessFile(f,"r")){long len=in.length();int size=(int)Math.min(len,2048);in.seek(len-size);byte[] data=new byte[size];in.readFully(data);String[] lines=new String(data,StandardCharsets.UTF_8).trim().split("\\n");if(lines.length>0){String last=lines[lines.length-1];if(last.length()>200)last=last.substring(last.length()-200);status.setText(progress+" — "+last);}}catch(IOException ignored){}handler.postDelayed(this,2000);}};handler.postDelayed(diagPoll,2000);}
+        if(index==3||index==4||index==6){diagPoll=new Runnable(){public void run(){if(token!=generation||!running)return;File f=new File(work,MODES[index]+".native.log");if(f.isFile())try(RandomAccessFile in=new RandomAccessFile(f,"r")){long len=in.length();int size=(int)Math.min(len,2048);in.seek(len-size);byte[] data=new byte[size];in.readFully(data);String[] lines=new String(data,StandardCharsets.UTF_8).trim().split("\\n");if(lines.length>0){String last=lines[lines.length-1];if(last.length()>200)last=last.substring(last.length()-200);status.setText(progress+" — "+last);}}catch(IOException ignored){}handler.postDelayed(this,2000);}};handler.postDelayed(diagPoll,2000);}
     }
     private void detach(){
         generation++;if(timeout!=null)handler.removeCallbacks(timeout);timeout=null;if(diagPoll!=null)handler.removeCallbacks(diagPoll);diagPoll=null;
@@ -161,7 +163,7 @@ public final class BenchmarkActivity extends Activity {
     private String diagnostics(boolean ok){
         StringBuilder out=new StringBuilder();
         if(index<0||index>=MODES.length||work==null)return "";
-        if(!ok||index==3||index==4){
+        if(!ok||index==3||index==4||index==6){
             File f=new File(work,MODES[index]+".native.log");
             if(f.isFile())try(RandomAccessFile in=new RandomAccessFile(f,"r")){
                 long len=in.length();int limit=96*1024;out.append("\n--- NATIVE LOG ").append(MODES[index]).append(" ---\n");
@@ -209,7 +211,7 @@ public final class BenchmarkActivity extends Activity {
         String diag=diagnostics(ok);detach();
         String outcome=ok?"OK":"BŁĄD";String quality="";
         if(ok&&index<3){String t=transcript(text);if(t!=null&&words(t).length>0){cpuReference=t;cpuReferenceMode=MODES[index];quality="\nReferencja CPU zapisana: "+cpuReferenceMode+"\n";}}
-        if(ok&&(index==3||index==4)){
+        if(ok&&(index==3||index==4||index==6)){
             String t=transcript(text);
             double diff=cpuReference==null||t==null?Double.NaN:wordDivergence(cpuReference,t);
             if(Double.isNaN(diff)){outcome="NIEZWERYFIKOWANY";quality="\nBrak użytecznej referencji CPU; poprawność tekstu niepotwierdzona.\n";}
