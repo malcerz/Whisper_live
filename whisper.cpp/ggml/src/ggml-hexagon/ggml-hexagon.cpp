@@ -82,6 +82,7 @@ static std::atomic<uint64_t> whisper_bench_htp_ops{0};
 extern "C" uint64_t whisper_bench_htp_completed_ops(void) { return whisper_bench_htp_ops.load(std::memory_order_relaxed); }
 
 static int    opt_arch    = 0; // autodetect
+extern "C" int whisper_bench_htp_arch(void) { return opt_arch; }
 static size_t opt_ndev    = 1;
 static size_t opt_nhvx    = 0; // use all
 static int    opt_nhmx    = 1; // when set, enable HMX; when 0, use HVX only
@@ -154,7 +155,7 @@ static void ggml_hexagon_dump_op_exec(const std::string &sess_name, const htp_op
 }
 
 static void ggml_hexagon_dump_op_supp(const std::string &sess_name, const struct ggml_tensor * op, bool supp) {
-    if (!opt_verbose) return;
+    if (!opt_verbose && (supp || op->op != GGML_OP_CPY)) return;
 
     htp_opformat fmt(htp_opformat(htp_opnode(HTP_OP_INVALID, const_cast<ggml_tensor*>(op))));
     GGML_LOG_DEBUG("ggml-hex: %s supports-op %s|%s|%s|%s|%s|%s|%s\n", sess_name.c_str(),
@@ -5751,21 +5752,10 @@ static bool ggml_hexagon_supported_cpy(const struct ggml_hexagon_session * sess,
     const struct ggml_tensor * src0 = op->src[0];
     const struct ggml_tensor * dst  = op;
 
-    // for now we can do f32 -> f16 and f16 -> f32 (without reshaping)
+    // Matching DSP kernel supports mixed precision logical reshape and strides.
     if (src0->type != GGML_TYPE_F32 && src0->type != GGML_TYPE_F16) return false;
     if ( dst->type != GGML_TYPE_F32 &&  dst->type != GGML_TYPE_F16) return false;
-
-    const bool sametype   = (src0->type == dst->type);
-    const bool transposed = ggml_is_transposed(src0) || ggml_is_transposed(dst);
-    const bool sameshape  = !transposed && ggml_are_same_shape(src0, dst);
-
-    // can handle any shape and any same-type (pretty slow if reshaping is required)
-    if (sametype) return true;
-
-    // cannot handle re-shaping and type conversion at the same time
-    if (!sameshape) return false;
-
-    return true;
+    return ggml_nelements(src0) == ggml_nelements(dst);
 }
 
 static bool ggml_hexagon_supported_cont(const struct ggml_hexagon_session * sess, const struct ggml_tensor * op) {

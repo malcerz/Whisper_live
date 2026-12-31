@@ -234,6 +234,59 @@ static void cpy_thread_f32_f16_sameshape(unsigned int nth, unsigned int ith, voi
     }
 }
 
+// Mixed precision logical CPY. Source rows partition the logical index space;
+// the destination may be a differently shaped, offset or strided KV view.
+static void cpy_thread_mixed_reshape(unsigned int nth, unsigned int ith, void * data) {
+    (void) nth;
+    struct htp_copy_context * ct = (struct htp_copy_context *) data;
+    struct htp_ops_context * octx = ct->octx;
+    cpy_preamble;
+    const uint32_t dr = ct->src0_nrows_per_thread;
+    const uint32_t ir0 = dr * ith;
+    const uint32_t ir1 = MIN(ir0 + dr, nr);
+    const bool to_f16 = dst->type == HTP_TYPE_F16;
+    const uint32_t ss = ct->src0_type_size, ds = ct->dst_type_size;
+    for (uint32_t i03 = 0; i03 < ne03; ++i03) {
+        for (uint32_t i02 = 0; i02 < ne02; ++i02) {
+            for (uint32_t i01 = ir0; i01 < ir1; ++i01) {
+                uint64_t flat = (((uint64_t)i03 * ne02 + i02) * ne01 + i01) * ne00;
+                const uint8_t * row = (const uint8_t *)src0->data +
+                    (size_t)i03*nb03 + (size_t)i02*nb02 + (size_t)i01*nb01;
+                uint32_t x = 0;
+                while (x < ne00) {
+                    uint64_t q = flat / ne0;
+                    const uint32_t d0 = flat % ne0;
+                    const uint32_t d1 = q % ne1; q /= ne1;
+                    const uint32_t d2 = q % ne2; q /= ne2;
+                    const uint32_t d3 = q;
+                    uint8_t * dp = (uint8_t *)dst->data +
+                        (size_t)d0*nb0 + (size_t)d1*nb1 + (size_t)d2*nb2 + (size_t)d3*nb3;
+                    const uint8_t * sp = row + (size_t)x*nb00;
+                    const uint32_t run = MIN(ne00 - x, ne0 - d0);
+                    // Full HVX vectors only; no overread for small/strided tails.
+                    const uint32_t bulk = (nb00 == ss && nb0 == ds) ? (run & ~63u) : 0;
+                    if (bulk) {
+                        if (to_f16) hvx_copy_f16_f32_uu(dp, sp, bulk);
+                        else        hvx_copy_f32_f16_uu(dp, sp, bulk);
+                    }
+                    for (uint32_t j = bulk; j < run; ++j) {
+                        if (to_f16) {
+                            float f; memcpy(&f, sp + (size_t)j*nb00, sizeof(f));
+                            const __fp16 h = (__fp16)f;
+                            memcpy(dp + (size_t)j*nb0, &h, sizeof(h));
+                        } else {
+                            __fp16 h; memcpy(&h, sp + (size_t)j*nb00, sizeof(h));
+                            const float f = (float)h;
+                            memcpy(dp + (size_t)j*nb0, &f, sizeof(f));
+                        }
+                    }
+                    x += run; flat += run;
+                }
+            }
+        }
+    }
+}
+
 static inline void cpy_dma_sametype_sameshape(
     struct htp_ops_context * octx,
     const struct htp_tensor * dst,
@@ -272,8 +325,12 @@ static inline void cpy_dma_sametype_sameshape(
 int op_cpy(struct htp_ops_context * octx) {
     cpy_preamble;
 
+    if (!ne00 || !ne01 || !ne02 || !ne03 || !ne0 || !ne1 || !ne2 || !ne3 ||
+        (uint64_t)ne00*ne01*ne02*ne03 != (uint64_t)ne0*ne1*ne2*ne3) {
+        return HTP_STATUS_INVAL_PARAMS;
+    }
     const uint32_t n_threads = MIN(nr, octx->n_threads);
-
+    if (!n_threads) return HTP_STATUS_INVAL_PARAMS;
     struct htp_copy_context ct;
     ct.octx = octx;
 
@@ -306,13 +363,8 @@ int op_cpy(struct htp_ops_context * octx) {
 
     if (sametype && sameshape) {
         use_dma = true;
-    } else if (sameshape) {
-        /**/ if (dst->type == HTP_TYPE_F16 && src0->type == HTP_TYPE_F32)
-            copy_fun = cpy_thread_f16_f32_sameshape;
-        else if (dst->type == HTP_TYPE_F32 && src0->type == HTP_TYPE_F16)
-            copy_fun = cpy_thread_f32_f16_sameshape;
-        else
-            return HTP_STATUS_NO_SUPPORT;
+    } else if (!sametype) {
+        copy_fun = cpy_thread_mixed_reshape;
     } else if (sametype) {
         if (src0->type == HTP_TYPE_F32) {
             copy_fun = cpy_thread_f32_reshape;

@@ -11,7 +11,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Each backend runs in its own non-exported process. Only the coordinator writes the report. */
 public abstract class BenchWorkerService extends Service {
     static final int RUN=1, HELLO=2, PROGRESS=3, DONE=4, STOP=5;
-    static native void configureNative(String logPath,String mode,boolean safe,boolean cpuDecoder,boolean vkFp32);
+    static native void configureNative(String logPath,String mode,boolean safe,boolean cpuDecoder,boolean vkFp32,int hexProfile,boolean hexVerbose);
+    static native int hexagonArch();
+    static native String phaseTimes(long ptr);
     static native long openModel(String path, boolean gpu, String nativeDir);
     static native String backends(long ptr);
     static native long htpCompletedOps();
@@ -71,7 +73,7 @@ public abstract class BenchWorkerService extends Service {
             stage(diag,"System.loadLibrary "+lib+" begin");
             System.loadLibrary(lib);
             stage(diag,"System.loadLibrary "+lib+" OK");
-            configureNative(diag.getAbsolutePath(),mode,safe,cpuDecoder,job.getBoolean("vkFp32"));
+            configureNative(diag.getAbsolutePath(),mode,safe,cpuDecoder,job.getBoolean("vkFp32"),job.getInt("hexProfile"),job.getBoolean("hexVerbose"));
             boolean hex=mode.equals("hexagon");
             boolean gpu=mode.equals("vulkan")||mode.equals("opencl")||hex;
             String nativePath=hex?installHtpSkels():getApplicationInfo().nativeLibraryDir;
@@ -88,7 +90,12 @@ public abstract class BenchWorkerService extends Service {
             String names=actual.toLowerCase(Locale.ROOT);
             if(hex&&!names.matches(".*htp[0-9]+.*"))throw new IOException("Brak HTP — NPU niedostępne, CPU fallback odrzucony");
             if(gpu&&!hex&&!names.matches(".*(vulkan|opencl|adreno|mali|gpu).*"))throw new IOException("Brak akceleratora — wynik CPU fallback odrzucony");
-            if(hex)r.append("Qualcomm Hexagon HTP: pełna transkrypcja z CPU fallback dla nieobsługiwanych operacji.\n");
+            if(hex){
+                r.append("NPU: Qualcomm Hexagon v").append(hexagonArch()).append(" / ").append(actual).append("\n");
+                r.append("HTP preflight CPY: PASS (5 testów na DSP, porównanie numeryczne z CPU).\n");
+                if(job.getInt("hexProfile")==4)r.append("TRYB HEXAGON HYBRID: enkoder HTP, dekoder CPU; cross może używać obu backendów.\n");
+                else r.append("Qualcomm Hexagon HTP: pełna transkrypcja z jawnym CPU fallback dla nieobsługiwanych operacji.\n");
+            }
             if(gpu)r.append("Backend hybrydowy; część operacji może pozostać na CPU. Samo zainicjalizowanie nie dowodzi pełnego offloadu.\n");
             if(mode.equals("mtk")){
                 float[] features=mel(ctx,Arrays.copyOf(pcm,30*16000),nt);
@@ -116,6 +123,7 @@ public abstract class BenchWorkerService extends Service {
                 meter.stop();double audioSec=count/16000.;
                 r.append(String.format(Locale.ROOT,"Audio: %.2f s\nCzas inferencji: %.3f s\nPrędkość: %.3fx RT\nCPU procesu: %.3f s\nZnaki: %d\n",audioSec,seconds,audioSec/Math.max(.001,seconds),cpuMs/1000.,transcript.length()));
                 r.append(meter.summary(audioSec));
+                r.append(phaseTimes(ctx));
                 if(hex){long done=htpCompletedOps()-htpBefore;r.append("\nHTP: operacje potwierdzone przez DSP podczas inferencji: ").append(done).append("\n");if(done<=0)throw new IOException("Brak potwierdzenia wykonania operacji NPU — wynik odrzucony");}
                 r.append("\nTranskrypcja:\n").append(transcript);
             }

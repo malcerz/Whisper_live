@@ -26,7 +26,9 @@ public final class BenchmarkActivity extends Activity {
     private GithubUpdater updater;
     private boolean running,preparing,destroyed;
     private CheckBox clSafe,vkCpuDecoder;
-    private Spinner vkProfile;
+    private Spinner vkProfile,hexProfile;
+    private CheckBox hexVerbose;
+    private Button saveNative;
     private String cpuReference=null,cpuReferenceMode=null;
     private int unverified;
     private static final double MAX_WORD_DIVERGENCE=0.35;
@@ -56,12 +58,15 @@ public final class BenchmarkActivity extends Activity {
         cooldown=spinner(l,"Przerwa między testami [s]",new String[]{"0","15","30","60"},1);
         for(int i=0;i<MODES.length;i++){CheckBox box=new CheckBox(this);box.setText(MODES[i]+(i==5?" — tylko enkoder NPU":i==6?" — Qualcomm NPU HTP (SM8845/SM8850, eksperymentalny)":""));box.setChecked(i!=6||isHexagonTarget());l.addView(box);enabled[i]=box;}
         vkProfile=spinner(l,"Profil Vulkan",new String[]{"STANDARD (FP16, optymalizacje)","SAFE FP16 (pozostałe ograniczenia)","SAFE FP32 (jak 0.2.5)"},0);
+        hexProfile=spinner(l,"Profil Qualcomm Hexagon",new String[]{"AUTO","HMX preferowany","HVX bez HMX","FLASH ATTENTION (eksperymentalny)","ENCODER HTP + DECODER CPU"},0);
+        hexVerbose=new CheckBox(this);hexVerbose.setText("Hexagon: pełny log tensorów (diagnostyka)");l.addView(hexVerbose);
         clSafe=new CheckBox(this);clSafe.setText("OpenCL: profil zgodności SAFE");clSafe.setChecked(false);l.addView(clSafe);
         vkCpuDecoder=new CheckBox(this);vkCpuDecoder.setText("Vulkan hybrydowy: enkoder GPU, dekoder CPU");vkCpuDecoder.setChecked(!isMtk());l.addView(vkCpuDecoder);
         start=button(l,"START — testuj wybrane backendy",this::start);
         stop=button(l,"STOP",this::stop);
         share=button(l,"Udostępnij wspólny raport",()->startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report.toString()),"Raport")));
         save=button(l,"Zapisz wspólny log TXT",()->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"WhisperBenchmark-"+Build.MODEL+".txt"),4));
+        saveNative=button(l,"Zapisz logi natywne ZIP",()->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"WhisperNative-"+Build.MODEL+".zip"),5));
         status=new TextView(this);status.setTextSize(16);l.addView(status);
         result=new TextView(this);result.setTextSize(14);result.setTextIsSelectable(true);l.addView(result);
         restore();
@@ -74,6 +79,20 @@ public final class BenchmarkActivity extends Activity {
     @Override protected void onActivityResult(int id,int code,Intent data){
         super.onActivityResult(id,code,data);if(updater.onActivityResult(id))return;
         if(code!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();
+        if(id==5){
+            try(OutputStream raw=getContentResolver().openOutputStream(uri)){
+                if(raw==null)throw new IOException("Brak pliku");
+                try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(raw)){
+                    File[] logs=new File(getFilesDir(),"last-native").listFiles();
+                    if(logs!=null)for(File f:logs)if(f.isFile()){
+                        zip.putNextEntry(new java.util.zip.ZipEntry(f.getName()));
+                        try(InputStream in=new FileInputStream(f)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)zip.write(buf,0,n);}
+                        zip.closeEntry();
+                    }
+                }
+            }catch(Exception e){toast(e.toString());}
+            return;
+        }
         if(id==4){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Brak pliku");out.write(report.toString().getBytes(StandardCharsets.UTF_8));}catch(Exception e){toast(e.toString());}return;}
         if(id<1||id>3)return;
         try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException ignored){}
@@ -81,11 +100,11 @@ public final class BenchmarkActivity extends Activity {
     }
     private void toast(String t){Toast.makeText(this,t,Toast.LENGTH_LONG).show();}
     private Uri restored(SharedPreferences p,String key){String s=p.getString(key,"");if(s.isEmpty())return null;Uri u=Uri.parse(s);for(UriPermission g:getContentResolver().getPersistedUriPermissions())if(g.isReadPermission()&&u.equals(g.getUri()))return u;return null;}
-    private void restore(){SharedPreferences p=getSharedPreferences(PREFS,MODE_PRIVATE);model=restored(p,"model");audio=restored(p,"audio");npu=restored(p,"npu");threads.setSelection(Math.max(0,Math.min(4,p.getInt("threads",3))));duration.setSelection(Math.max(0,Math.min(3,p.getInt("duration",2))));cooldown.setSelection(Math.max(0,Math.min(3,p.getInt("cooldown",1))));vkProfile.setSelection(Math.max(0,Math.min(2,p.getInt("vkProfile",0))));clSafe.setChecked(p.getBoolean("clSafe",false));vkCpuDecoder.setChecked(p.getBoolean("vkCpuDecoder",!isMtk()));for(int i=0;i<MODES.length;i++)enabled[i].setChecked(p.getBoolean(MODES[i],i!=6||isHexagonTarget()));}
-    private void persist(){SharedPreferences.Editor e=getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("model",model==null?"":model.toString()).putString("audio",audio==null?"":audio.toString()).putString("npu",npu==null?"":npu.toString()).putInt("threads",threads.getSelectedItemPosition()).putInt("duration",duration.getSelectedItemPosition()).putInt("cooldown",cooldown.getSelectedItemPosition()).putInt("vkProfile",vkProfile.getSelectedItemPosition()).putBoolean("clSafe",clSafe.isChecked()).putBoolean("vkCpuDecoder",vkCpuDecoder.isChecked());for(int i=0;i<MODES.length;i++)e.putBoolean(MODES[i],enabled[i].isChecked());e.apply();}
+    private void restore(){SharedPreferences p=getSharedPreferences(PREFS,MODE_PRIVATE);model=restored(p,"model");audio=restored(p,"audio");npu=restored(p,"npu");threads.setSelection(Math.max(0,Math.min(4,p.getInt("threads",3))));duration.setSelection(Math.max(0,Math.min(3,p.getInt("duration",2))));cooldown.setSelection(Math.max(0,Math.min(3,p.getInt("cooldown",1))));vkProfile.setSelection(Math.max(0,Math.min(2,p.getInt("vkProfile",0))));hexProfile.setSelection(Math.max(0,Math.min(4,p.getInt("hexProfile",0))));hexVerbose.setChecked(p.getBoolean("hexVerbose",false));clSafe.setChecked(p.getBoolean("clSafe",false));vkCpuDecoder.setChecked(p.getBoolean("vkCpuDecoder",!isMtk()));for(int i=0;i<MODES.length;i++)enabled[i].setChecked(p.getBoolean(MODES[i],i!=6||isHexagonTarget()));}
+    private void persist(){SharedPreferences.Editor e=getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("model",model==null?"":model.toString()).putString("audio",audio==null?"":audio.toString()).putString("npu",npu==null?"":npu.toString()).putInt("threads",threads.getSelectedItemPosition()).putInt("duration",duration.getSelectedItemPosition()).putInt("cooldown",cooldown.getSelectedItemPosition()).putInt("vkProfile",vkProfile.getSelectedItemPosition()).putInt("hexProfile",hexProfile.getSelectedItemPosition()).putBoolean("hexVerbose",hexVerbose.isChecked()).putBoolean("clSafe",clSafe.isChecked()).putBoolean("vkCpuDecoder",vkCpuDecoder.isChecked());for(int i=0;i<MODES.length;i++)e.putBoolean(MODES[i],enabled[i].isChecked());e.apply();}
     @Override protected void onPause(){persist();super.onPause();}
     private String name(Uri u){return u==null?"—":u.getLastPathSegment();}
-    private void refresh(){chosen.setText("GGML: "+name(model)+"\nAudio: "+name(audio)+"\nNPU: "+name(npu));start.setEnabled(!running&&model!=null&&audio!=null);stop.setEnabled(running);pickModel.setEnabled(!running);pickAudio.setEnabled(!running);pickNpu.setEnabled(!running);threads.setEnabled(!running);duration.setEnabled(!running);cooldown.setEnabled(!running);vkProfile.setEnabled(!running);clSafe.setEnabled(!running);vkCpuDecoder.setEnabled(!running);for(CheckBox b:enabled)b.setEnabled(!running);share.setEnabled(!running&&report.length()>0);save.setEnabled(!running&&report.length()>0);status.setText(progress);result.setText(report);}
+    private void refresh(){chosen.setText("GGML: "+name(model)+"\nAudio: "+name(audio)+"\nNPU MediaTek (model opcjonalny): "+name(npu));start.setEnabled(!running&&model!=null&&audio!=null);stop.setEnabled(running);pickModel.setEnabled(!running);pickAudio.setEnabled(!running);pickNpu.setEnabled(!running);threads.setEnabled(!running);duration.setEnabled(!running);cooldown.setEnabled(!running);vkProfile.setEnabled(!running);hexProfile.setEnabled(!running);hexVerbose.setEnabled(!running);File[] nativeLogs=new File(getFilesDir(),"last-native").listFiles();saveNative.setEnabled(!running&&nativeLogs!=null&&nativeLogs.length>0);clSafe.setEnabled(!running);vkCpuDecoder.setEnabled(!running);for(CheckBox b:enabled)b.setEnabled(!running);share.setEnabled(!running&&report.length()>0);save.setEnabled(!running&&report.length()>0);status.setText(progress);result.setText(report);}
     private void log(String t){report.append(t);result.setText(report);try(FileOutputStream out=new FileOutputStream(reportFile)){out.write(report.toString().getBytes(StandardCharsets.UTF_8));out.getFD().sync();}catch(IOException e){toast("Błąd zapisu logu: "+e);}}
     private void copy(Uri uri,File f)throws IOException{try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(f)){if(in==null)throw new IOException("Brak pliku");byte[] b=new byte[1024*1024];int n;while((n=in.read(b))!=-1){if(cancelled.get())throw new IOException("Anulowano");out.write(b,0,n);}}}
     private int value(Spinner s){return Integer.parseInt(s.getSelectedItem().toString());}
@@ -94,13 +113,14 @@ public final class BenchmarkActivity extends Activity {
         persist();selected=new boolean[MODES.length];boolean any=false;for(int i=0;i<MODES.length;i++){selected[i]=enabled[i].isChecked();any|=selected[i];}if(!any){toast("Wybierz backend");return;}
         running=true;preparing=true;cancelled.set(false);index=-1;passed=failed=skipped=unverified=0;cpuReference=null;cpuReferenceMode=null;report.setLength(0);nt=value(threads);int sec=value(duration);cooldownMs=1000*value(cooldown);
         progress="Przygotowanie wspólnej próbki audio i modelu";refresh();
-        log("Whisper Benchmark "+updater.installedVersion()+"\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+soc()+"\nModel: "+name(model)+"\nAudio: "+name(audio)+"\nNPU: "+name(npu)+"\nWątki: "+nt+" | Limit: "+sec+" s | Przerwa: "+cooldownMs/1000+" s\nData: "+new Date()+"\n");
+        log("Whisper Benchmark "+updater.installedVersion()+"\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+soc()+"\nModel: "+name(model)+"\nAudio: "+name(audio)+"\nNPU MediaTek (model opcjonalny): "+name(npu)+"\nWątki: "+nt+" | Limit: "+sec+" s | Przerwa: "+cooldownMs/1000+" s\nData: "+new Date()+"\n");
         if(selected[3]||selected[4]||selected[6]) {
             boolean hasCpu=false;for(int i=0;i<3;i++)if(selected[i]&&skipReason(i)==null)hasCpu=true;
             if(!hasCpu){int ref=cpuFeature("i8mm")&&cpuFeature("asimddp")?2:cpuFeature("asimddp")?1:0;for(int i=ref;i>=0;i--){selected[i]=true;if(skipReason(i)==null){log("Automatyczna referencja CPU: "+MODES[i]+"\n");break;}selected[i]=false;}}
             log("Walidacja GPU/NPU: porównanie słów z referencją CPU; próg rozbieżności 35%. To nie jest pomiar WER względem ręcznej transkrypcji.\n");
         }
         log("Vulkan: "+vkProfile.getSelectedItem()+" | hybryda: "+vkCpuDecoder.isChecked()+" | OpenCL: "+(clSafe.isChecked()?"SAFE":"STANDARD")+"\n");
+        log("Hexagon: "+hexProfile.getSelectedItem()+" | kandydat HTP: "+(isHexagonTarget()?soc():"nie") +" | verbose: "+hexVerbose.isChecked()+"\n");
         work=new File(getCacheDir(),"suite-"+SystemClock.elapsedRealtime());
         new Thread(()->{
             try{
@@ -145,7 +165,7 @@ public final class BenchmarkActivity extends Activity {
         }));
         connection=new ServiceConnection(){
             @Override public void onServiceConnected(ComponentName name,IBinder binder){if(token!=generation||!running)return;try{
-                Message msg=Message.obtain(null,BenchWorkerService.RUN);msg.replyTo=response;Bundle b=new Bundle();b.putInt("threads",nt);b.putInt("samples",sampleCount);b.putString("model",new File(work,"model.bin").getAbsolutePath());b.putString("pcm",new File(work,"audio.f32").getAbsolutePath());b.putString("npu",new File(work,"npu.tflite").getAbsolutePath());b.putString("diag",new File(work,MODES[index]+".native.log").getAbsolutePath());b.putBoolean("gpuSafe",index==3?vkProfile.getSelectedItemPosition()!=0:index==4&&clSafe.isChecked());b.putBoolean("vkFp32",index==3&&vkProfile.getSelectedItemPosition()==2);b.putBoolean("vkCpuDecoder",vkCpuDecoder.isChecked());msg.setData(b);new Messenger(binder).send(msg);
+                Message msg=Message.obtain(null,BenchWorkerService.RUN);msg.replyTo=response;Bundle b=new Bundle();b.putInt("threads",nt);b.putInt("samples",sampleCount);b.putString("model",new File(work,"model.bin").getAbsolutePath());b.putString("pcm",new File(work,"audio.f32").getAbsolutePath());b.putString("npu",new File(work,"npu.tflite").getAbsolutePath());b.putString("diag",new File(work,MODES[index]+".native.log").getAbsolutePath());b.putBoolean("gpuSafe",index==3?vkProfile.getSelectedItemPosition()!=0:index==4&&clSafe.isChecked());b.putBoolean("vkFp32",index==3&&vkProfile.getSelectedItemPosition()==2);b.putBoolean("vkCpuDecoder",vkCpuDecoder.isChecked());b.putInt("hexProfile",hexProfile.getSelectedItemPosition());b.putBoolean("hexVerbose",hexVerbose.isChecked());msg.setData(b);new Messenger(binder).send(msg);
             }catch(Exception e){complete(false,"IPC: "+e);}}
             @Override public void onServiceDisconnected(ComponentName name){if(token==generation&&running)complete(false,"Proces backendu zakończył się niespodziewanie (np. native crash).");}
             @Override public void onBindingDied(ComponentName name){if(token==generation&&running)complete(false,"Proces backendu utracił połączenie.");}
@@ -222,7 +242,24 @@ public final class BenchmarkActivity extends Activity {
         if(cancelled.get()){finishSuite();return;}progress="Przerwa przed następnym testem: "+cooldownMs/1000+" s";status.setText(progress);nextTask=this::next;handler.postDelayed(nextTask,cooldownMs);
     }
     private void stop(){cancelled.set(true);if(preparing){status.setText("Anulowanie przygotowania…");return;}if(connection!=null){String diag=diagnostics(false);detach();log("\nTest "+MODES[index]+" przerwany przez użytkownika.\n"+diag);}finishSuite();}
-    private void finishSuite(){if(!running)return;detach();if(nextTask!=null)handler.removeCallbacks(nextTask);nextTask=null;running=false;preparing=false;progress=cancelled.get()?"Przerwano":"Zakończono";log("\nPODSUMOWANIE: OK="+passed+", BŁĄD="+failed+", POMINIĘTE="+skipped+", NIEZWERYFIKOWANE="+unverified+(cancelled.get()?", PRZERWANO":"")+"\nMediaTek: tylko enkoder, wyniki nieporównywalne wprost z pełną transkrypcją.\n");deleteWork();refresh();}
+    private void finishSuite(){if(!running)return;detach();if(nextTask!=null)handler.removeCallbacks(nextTask);nextTask=null;running=false;preparing=false;progress=cancelled.get()?"Przerwano":"Zakończono";log("\nPODSUMOWANIE: OK="+passed+", BŁĄD="+failed+", POMINIĘTE="+skipped+", NIEZWERYFIKOWANE="+unverified+(cancelled.get()?", PRZERWANO":"")+"\nMediaTek: tylko enkoder, wyniki nieporównywalne wprost z pełną transkrypcją.\n");archiveNativeLogs();deleteWork();refresh();}
+    private void archiveNativeLogs(){
+        if(work==null)return;
+        File[] logs=work.listFiles((dir,name)->name.endsWith(".native.log"));
+        if(logs==null||logs.length==0)return;
+        File dest=new File(getFilesDir(),"last-native");
+        if(!dest.isDirectory()&&!dest.mkdirs()){log("Nie można zachować logów natywnych.\n");return;}
+        File[] old=dest.listFiles();if(old!=null)for(File f:old)if(f.isFile())f.delete();
+        for(File f:logs){
+            File target=new File(dest,f.getName());
+            if(!f.renameTo(target)){
+                try(InputStream in=new FileInputStream(f);OutputStream out=new FileOutputStream(target)){
+                    byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);
+                }catch(IOException e){log("Błąd archiwizacji "+f.getName()+": "+e+"\n");}
+            }
+        }
+        log("Pełne logi natywne: przycisk Zapisz logi natywne ZIP.\n");
+    }
     private void deleteWork(){if(work!=null){File[] files=work.listFiles();if(files!=null)for(File f:files)f.delete();work.delete();}}
     @Override protected void onDestroy(){destroyed=true;cancelled.set(true);detach();if(nextTask!=null)handler.removeCallbacks(nextTask);if(!preparing)deleteWork();super.onDestroy();}
     private static class SampleComplete extends Exception{}
